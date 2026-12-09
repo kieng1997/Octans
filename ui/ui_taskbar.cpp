@@ -10,8 +10,7 @@
 namespace octans_ui {
 
 static constexpr UINT_PTR kTimerRefresh = 1;
-static constexpr UINT_PTR kTimerZOrder  = 2;
-static constexpr UINT_PTR kTimerTooltip = 3;
+static constexpr UINT_PTR kTimerTooltip = 2;
 
 struct BatteryCapsule {
     HICON source = nullptr;
@@ -27,9 +26,7 @@ struct TaskbarWidget {
     HWND window = nullptr;
     HWND tip_window = nullptr;
     HWND tracked_bar = nullptr;
-    DWORD tracked_bar_thread = 0;
     HWINEVENTHOOK fg_hook = nullptr;
-    HWINEVENTHOOK bar_hook = nullptr;
 
     wchar_t display[CCHDEVICENAME] = {};
     BatteryCapsule items[MAX_DEVICES];
@@ -508,20 +505,47 @@ static bool IsMonitorCoveredByFullscreen(HWND bar, const RECT &monitor_rect) {
         foreground == g_widget.window || IsZoomed(foreground)) {
         return false;
     }
+    wchar_t cls[32] = {};
+    if (GetClassNameW(foreground, cls, ARRAYSIZE(cls))) {
+        if (wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Progman") == 0 ||
+            wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
+            return false;
+        }
+    }
     RECT foreground_rect = {}, intersection = {};
     return GetWindowRect(foreground, &foreground_rect) &&
            IntersectRect(&intersection, &foreground_rect, &monitor_rect) &&
            EqualRect(&intersection, &monitor_rect);
 }
 
+static bool IsWindowAbove(HWND top, HWND bottom) {
+    HWND cur = GetWindow(bottom, GW_HWNDPREV);
+    for (int steps = 0; cur && steps < 64; ++steps) {
+        if (cur == top) return true;
+        cur = GetWindow(cur, GW_HWNDPREV);
+    }
+    return false;
+}
+
+static void SetWidgetOwner(HWND owner_bar) {
+    if (!g_widget.window) return;
+    LONG_PTR want = reinterpret_cast<LONG_PTR>(owner_bar);
+    if (GetWindowLongPtrW(g_widget.window, GWLP_HWNDPARENT) != want) {
+        SetWindowLongPtrW(g_widget.window, GWLP_HWNDPARENT, want);
+    }
+}
+
 static void EnsureAboveTaskbar(HWND bar) {
     if (!g_widget.window || !bar || !IsWindowVisible(bar)) return;
     if (g_widget.hidden_by_fullscreen || !g_widget.has_layout) return;
 
-    /* Stay immediately above Explorer's bar without covering Octans's own panel/menu or other topmost popups. */
-    HWND above_bar = GetWindow(bar, GW_HWNDPREV);
-    if (above_bar == g_widget.window && IsWindowVisible(g_widget.window)) return;
+    /* Owning g_widget.window to Explorer's taskbar makes Win32k/DWM keep the capsule
+     * atomically above the taskbar on every frame when the taskbar is clicked (zero flicker). */
+    SetWidgetOwner(bar);
 
+    if (IsWindowVisible(g_widget.window) && IsWindowAbove(g_widget.window, bar)) return;
+
+    HWND above_bar = GetWindow(bar, GW_HWNDPREV);
     HWND insert_after = above_bar ? above_bar : HWND_TOPMOST;
     if (above_bar && !(GetWindowLongPtrW(above_bar, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
         insert_after = HWND_TOPMOST;
@@ -550,11 +574,7 @@ static void CALLBACK TaskbarWinEventProc(
             } else {
                 EnsureAboveTaskbar(g_widget.tracked_bar);
             }
-            return;
         }
-    }
-    if (!g_widget.hidden_by_fullscreen) {
-        EnsureAboveTaskbar(g_widget.tracked_bar);
     }
 }
 
@@ -564,21 +584,6 @@ static void EnsureBarHooks(HWND bar) {
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
             nullptr, TaskbarWinEventProc, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    }
-    DWORD bar_pid = 0;
-    DWORD bar_tid = bar ? GetWindowThreadProcessId(bar, &bar_pid) : 0;
-    if (bar_tid != g_widget.tracked_bar_thread) {
-        if (g_widget.bar_hook) {
-            UnhookWinEvent(g_widget.bar_hook);
-            g_widget.bar_hook = nullptr;
-        }
-        g_widget.tracked_bar_thread = bar_tid;
-        if (bar_tid != 0 && bar_pid != 0) {
-            g_widget.bar_hook = SetWinEventHook(
-                EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND,
-                nullptr, TaskbarWinEventProc, bar_pid, bar_tid,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        }
     }
     g_widget.tracked_bar = bar;
 }
@@ -594,6 +599,7 @@ static void RefreshWidget(bool notify_availability_change) {
         g_widget.has_layout = false;
         g_widget.hidden_by_fullscreen = false;
         g_widget.tracked_bar = nullptr;
+        SetWidgetOwner(nullptr);
         HideCapsuleTooltip();
         ShowWindow(g_widget.window, SW_HIDE);
         if (notify_availability_change && prev_available != g_widget.available) {
@@ -719,18 +725,22 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 RefreshWidget(true);
                 return 0;
             }
-            if (wp == kTimerZOrder) {
-                if (g_widget.tracked_bar && g_widget.has_layout && !g_widget.hidden_by_fullscreen) {
-                    EnsureAboveTaskbar(g_widget.tracked_bar);
-                }
-                return 0;
-            }
             if (wp == kTimerTooltip) {
                 KillTimer(window, kTimerTooltip);
                 if (g_widget.hover_index >= 0 && !GetState().modal_open) {
                     ShowCapsuleTooltip(g_widget.hover_index);
                 }
                 return 0;
+            }
+            break;
+
+        case WM_NCDESTROY:
+            if (window == g_widget.window) {
+                g_widget.window = nullptr;
+                g_widget.tracked_bar = nullptr;
+                g_widget.has_layout = false;
+                g_widget.available = false;
+                g_widget.hidden_by_fullscreen = false;
             }
             break;
 
@@ -835,16 +845,11 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
 }
 
 void ShutdownTaskbarBattery() {
-    if (g_widget.bar_hook) {
-        UnhookWinEvent(g_widget.bar_hook);
-        g_widget.bar_hook = nullptr;
-    }
     if (g_widget.fg_hook) {
         UnhookWinEvent(g_widget.fg_hook);
         g_widget.fg_hook = nullptr;
     }
     g_widget.tracked_bar = nullptr;
-    g_widget.tracked_bar_thread = 0;
 
     HideCapsuleTooltip();
     if (g_widget.tip_window) {
@@ -852,6 +857,7 @@ void ShutdownTaskbarBattery() {
         g_widget.tip_window = nullptr;
     }
     if (g_widget.window) {
+        SetWidgetOwner(nullptr);
         DestroyWindow(g_widget.window);
         g_widget.window = nullptr;
     }
@@ -922,7 +928,6 @@ bool SyncTaskbarBattery(const TaskbarBatteryView *items, size_t count, bool dark
         if (!g_widget.window) return false;
         DisableWindowIme(g_widget.window);
         SetTimer(g_widget.window, kTimerRefresh, 750, nullptr);
-        SetTimer(g_widget.window, kTimerZOrder, 100, nullptr);
         changed = true;
     }
 
