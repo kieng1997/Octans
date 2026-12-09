@@ -2076,8 +2076,10 @@ int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, o
     } else {
         size_t base = (buf[0] == 0x13u && len >= 7u) ? 1u : 0u;
         if (base + 6u > len) return 0;
+        /* KZZI V2.6 DeviceDriver.exe (0x40e397..0x40e3ab): payload length is masked to low nibble. */
+        uint8_t dlen = (uint8_t)(buf[base + 3u] & 0x0Fu);
         if (buf[base] != 0x4Au || buf[base + 1u] != 0x01u || buf[base + 2u] != 0x00u ||
-            buf[base + 3u] < 2u || buf[base + 3u] > 14u) {
+            dlen < 2u || dlen > 14u) {
             return 0;
         }
         /* Validate 20-byte checksum on real hardware frames (skip only zero-padded synthetic test vectors) */
@@ -5626,11 +5628,20 @@ int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info) {
             _wcsicmp(info->product, L"AULA F87ProV2D  Dongle") == 0);
 }
 
+/* Official LEOBOG ONE & AULA F99 desktop drivers (Dev/kb/.../KB.ini) mark 258A:010C
+ * wired models with ShowPower=0; sending 520B SetFeature(0x87) flashes RGB / resets power. */
+static int is_bytech_wired_no_power_010c(const octans_hid_info_t *info) {
+    if (!info || info->is_bluetooth || info->vid != 0x258Au || info->pid != 0x010Cu) return 0;
+    return wstr_has_any_ascii(info->product, "leobog\0hi75\0hi8\0hi98\0aula\0f75\0f99\0") ||
+           wstr_has_any_ascii(info->manufacturer, "leobog\0aula\0");
+}
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
     /* Keep the F87ProV2D receiver on its official block read after a timeout. */
     return octans_proto_skip_generic(info->vid, info->pid) || is_eweadn_x23se(info) ||
            is_eweadn_s9(info) || octans_proto_is_barracuda_dongle(info) ||
-           is_cherry_mw5500(info) || octans_proto_is_aula_f87v2d_dongle(info);
+           is_cherry_mw5500(info) || octans_proto_is_aula_f87v2d_dongle(info) ||
+           is_bytech_wired_no_power_010c(info);
 }
 
 static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
@@ -5854,7 +5865,11 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_system_exclusive || info->output_len < 64u || info->input_len < 10u)) {
         return 0;
     }
-    if (e->variant == VAR_KB_MCHOSE_BY && info->is_bluetooth) return 0;
+    if (e->variant == VAR_KB_MCHOSE_BY &&
+        (info->is_bluetooth ||
+         ((e->flags & PROTO_F_WIRED) && is_bytech_wired_no_power_010c(info)))) {
+        return 0;
+    }
     if (e->variant == VAR_KB_TOGAR_T9 &&
         (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 520u ||
          !((info->usage_page == 0xFF00u && info->usage == 0x0001u) ||

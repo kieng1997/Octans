@@ -56,6 +56,7 @@ struct octans_engine {
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     uint8_t skip_b87_receiver_query[OCTANS_MAX_HID_IFACES];
     char dead_fa09_groups[OCTANS_MAX_DEVICES][64];
+    char dead_wired_258a_groups[OCTANS_MAX_DEVICES][64];
     size_t iface_count;
     octans_merge_state_t merge;
     int quit_requested;
@@ -468,40 +469,48 @@ static void poll_user_rules_pass(octans_engine_t *eng,
     }
 }
 
-static int dead_fa09_contains(const octans_engine_t *eng, const char *group_key) {
-    if (!eng || !group_key || !group_key[0]) return 0;
+static int dead_group_contains(char groups[OCTANS_MAX_DEVICES][64], const char *group_key) {
+    if (!groups || !group_key || !group_key[0]) return 0;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
-        if (eng->dead_fa09_groups[i][0] &&
-            strcmp(eng->dead_fa09_groups[i], group_key) == 0) {
+        if (groups[i][0] && strcmp(groups[i], group_key) == 0) {
             return 1;
         }
     }
     return 0;
 }
 
-static void dead_fa09_add(octans_engine_t *eng, const char *group_key) {
-    if (!eng || !group_key || !group_key[0] || dead_fa09_contains(eng, group_key)) return;
+static void dead_group_add(char groups[OCTANS_MAX_DEVICES][64], const char *group_key) {
+    if (!groups || !group_key || !group_key[0] || dead_group_contains(groups, group_key)) return;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
-        if (!eng->dead_fa09_groups[i][0]) {
-            strncpy(eng->dead_fa09_groups[i], group_key, sizeof(eng->dead_fa09_groups[i]) - 1);
-            eng->dead_fa09_groups[i][sizeof(eng->dead_fa09_groups[i]) - 1] = '\0';
+        if (!groups[i][0]) {
+            strncpy(groups[i], group_key, 63);
+            groups[i][63] = '\0';
             return;
         }
     }
 }
 
-static void dead_fa09_prune_absent(octans_engine_t *eng) {
-    if (!eng) return;
+static void dead_group_remove(char groups[OCTANS_MAX_DEVICES][64], const char *group_key) {
+    if (!groups || !group_key || !group_key[0]) return;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
-        if (!eng->dead_fa09_groups[i][0]) continue;
+        if (groups[i][0] && strcmp(groups[i], group_key) == 0) {
+            groups[i][0] = '\0';
+        }
+    }
+}
+
+static void dead_group_prune_absent(const octans_engine_t *eng, char groups[OCTANS_MAX_DEVICES][64]) {
+    if (!eng || !groups) return;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        if (!groups[i][0]) continue;
         int present = 0;
         for (size_t k = 0; k < eng->iface_count; ++k) {
-            if (strcmp(eng->ifaces[k].group_key, eng->dead_fa09_groups[i]) == 0) {
+            if (strcmp(eng->ifaces[k].group_key, groups[i]) == 0) {
                 present = 1;
                 break;
             }
         }
-        if (!present) eng->dead_fa09_groups[i][0] = '\0';
+        if (!present) groups[i][0] = '\0';
     }
 }
 
@@ -526,7 +535,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (force_rescan || hp_changed) {
         eng->iface_count = octans_hid_enumerate(eng->ifaces, OCTANS_MAX_HID_IFACES);
         octans_broad_cache_clear(&eng->broad_cache);
-        dead_fa09_prune_absent(eng);
+        dead_group_prune_absent(eng, eng->dead_fa09_groups);
+        dead_group_prune_absent(eng, eng->dead_wired_258a_groups);
         octans_proto_exclude_b87_receivers(eng->ifaces, eng->iface_count, eng->skip_b87_receiver_query);
         octans_proto_hecate_g5_max_wake_sync(eng->ifaces, eng->iface_count);
         if (eng->cfg.debug_log) {
@@ -541,9 +551,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     memset(group_hit, 0, sizeof(group_hit));
     for (size_t i = 0; i < eng->iface_count; ++i) {
         /* #39: every Output write on this receiver can turn the keyboard lights on.
-         * #132: once a 3554:FA09 receiver fails initial query, stay silent across rescans until unplugged. */
+         * #132: once a 3554:FA09 receiver fails initial query, stay silent on background polls until unplugged or manually refreshed.
+         * #138: once a wired 258A keyboard fails SetFeature(0x87), stay silent until unplugged to prevent LED flicker. */
         if (eng->skip_b87_receiver_query[i] ||
-            dead_fa09_contains(eng, eng->ifaces[i].group_key) ||
+            (!manual && dead_group_contains(eng->dead_fa09_groups, eng->ifaces[i].group_key)) ||
+            dead_group_contains(eng->dead_wired_258a_groups, eng->ifaces[i].group_key) ||
             (!manual && octans_proto_is_aula_f87v2d_dongle(&eng->ifaces[i]))) {
             group_hit[i] = 1;
         }
@@ -606,9 +618,24 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             } else {
                 ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
                                                  eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
-                if (!ok && pass == 0 && octans_proto_is_cx_fa09_receiver(info) &&
+                if (pass == 0 && octans_proto_is_cx_fa09_receiver(info) &&
                     g_protocols[p].variant == VAR_KB_MCHOSE_BY) {
-                    dead_fa09_add(eng, info->group_key);
+                    if (ok) {
+                        dead_group_remove(eng->dead_fa09_groups, info->group_key);
+                    } else {
+                        dead_group_add(eng->dead_fa09_groups, info->group_key);
+                        for (size_t k = 0; k < eng->iface_count; ++k) {
+                            if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
+                                group_hit[k] = 1;
+                            }
+                        }
+                        break;
+                    }
+                } else if (!ok && !info->is_bluetooth && info->vid == 0x258Au &&
+                           (g_protocols[p].flags & PROTO_F_WIRED) &&
+                           g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
+                           info->feature_len >= 519u && info->feature_len <= 520u) {
+                    dead_group_add(eng->dead_wired_258a_groups, info->group_key);
                     for (size_t k = 0; k < eng->iface_count; ++k) {
                         if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
                             group_hit[k] = 1;

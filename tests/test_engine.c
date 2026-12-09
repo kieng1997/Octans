@@ -9314,6 +9314,63 @@ static void test_v212_issues_batch(void) {
     ASSERT_EQ_INT(100, r.battery_percent);
 }
 
+static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
+    octans_hid_info_t info;
+    octans_proto_reading_t r;
+
+    /* 1. #138 LEOBOG HI75 / AULA F99 wired 258A:010C (ShowPower=0) must never receive SetFeature(0x87) */
+    const wchar_t *no_power_prods[3] = {L"LEOBOG Hi75", L"Hi75 Keyboard", L"AULA F99"};
+    for (size_t k = 0; k < 3u; ++k) {
+        memset(&info, 0, sizeof(info));
+        info.vid = 0x258Au; info.pid = 0x010Cu;
+        info.usage_page = 0xFF00u; info.usage = 0x0001u;
+        info.feature_len = 520u;
+        wcscpy(info.product, no_power_prods[k]);
+        ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    }
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x258Au; info.pid = 0x010Cu;
+    info.usage_page = 0xFF00u; info.usage = 0x0001u;
+    info.feature_len = 520u;
+    wcscpy(info.manufacturer, L"LEOBOG");
+    wcscpy(info.product, L"Gaming Keyboard");
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    /* Preserve real MCHOSE BY wired keyboards and blank-descriptor 0x010C matches */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x258Au; info.pid = 0x010Cu;
+    info.usage_page = 0xFF00u; info.usage = 0x0001u;
+    info.feature_len = 520u;
+    wcscpy(info.product, L"MCHOSE G75");
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
+    info.product[0] = L'\0';
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
+    /* 2. #132 KZZI V2.6 low-nibble length mask in octans_proto_parse_mchose_by */
+    uint8_t k98_ok[20] = {0x13u, 0x4Au, 0x01u, 0x00u, 0x12u, 0x58u, 0x00u,
+                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC8u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(k98_ok, sizeof(k98_ok), 0, &r));
+    ASSERT_EQ_INT(88, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t k98_short[20] = {0x13u, 0x4Au, 0x01u, 0x00u, 0x11u, 0x58u, 0x00u,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC7u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(k98_short, sizeof(k98_short), 0, &r));
+
+    uint8_t k98_long[20] = {0x13u, 0x4Au, 0x01u, 0x00u, 0x1Fu, 0x58u, 0x00u,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xD5u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(k98_long, sizeof(k98_long), 0, &r));
+}
+
 int main(void) {
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
@@ -9401,6 +9458,7 @@ int main(void) {
     test_merge_pack_coexistence_guards();
     test_keychron_k3pro_beacon();
     test_v212_issues_batch();
+    test_hi75_wired_no_flicker_and_k98_nibble();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);
