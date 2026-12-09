@@ -13,6 +13,8 @@ enum SettingsHit : int {
     SET_HIT_CLOSE,
     SET_HIT_AUTOSTART,
     SET_HIT_AUTO_UPDATE,
+    SET_HIT_DISPLAY_MODE,
+    SET_HIT_TASKBAR_MONITOR,
     SET_HIT_LANG_0,
     SET_HIT_LANG_1,
     SET_HIT_LANG_2,
@@ -29,8 +31,12 @@ struct SettingsState {
     float logical_h = 334.0f;
 
     bool ready_for_dismiss = false;
+    bool dropdown_open = false;
+    int open_dropdown_hit = SET_HIT_NONE;
+    bool close_parent_chain = false;
     bool done = false;
     bool mouse_tracked = false;
+    int focused_hit = SET_HIT_NONE;
     int hover_zone = SET_HIT_NONE;
 
     bool anim_active = false;
@@ -47,6 +53,8 @@ struct SettingsState {
     D2D1_RECT_F rc_gen_card = {};
     D2D1_RECT_F rc_autostart = {};
     D2D1_RECT_F rc_auto_update = {};
+    D2D1_RECT_F rc_display_mode = {};
+    D2D1_RECT_F rc_taskbar_monitor = {};
     D2D1_RECT_F rc_lang_card = {};
     D2D1_RECT_F rc_lang[UI_LANG_COUNT] = {};
 
@@ -58,6 +66,7 @@ struct SettingsState {
     ComPtr<IDWriteTextFormat> fmt_sec;
     ComPtr<IDWriteTextFormat> fmt_item;
     ComPtr<IDWriteTextFormat> fmt_sub;
+    ComPtr<IDWriteTextFormat> fmt_hint;
     ComPtr<IDWriteTextFormat> fmt_pill;
 };
 
@@ -89,10 +98,22 @@ static void LayoutSettings(SettingsState &s) {
 
     float y = 66.0f;
     float row_h = 52.0f;
-    s.rc_gen_card    = MakeRect(card_l, y, card_r, y + row_h * 2.0f);
-    s.rc_autostart   = MakeRect(card_l + 4.0f, y + 4.0f, card_r - 4.0f, y + row_h - 2.0f);
-    s.rc_auto_update = MakeRect(card_l + 4.0f, y + row_h + 2.0f, card_r - 4.0f, y + row_h * 2.0f - 4.0f);
-    y += row_h * 2.0f + 32.0f;
+    float mode_y = y + row_h * 2.0f;
+    bool show_monitor = (GetState().display_mode != DISPLAY_MODE_TRAY_ONLY);
+
+    s.rc_autostart    = MakeRect(card_l + 4.0f, y + 4.0f, card_r - 4.0f, y + row_h - 2.0f);
+    s.rc_auto_update  = MakeRect(card_l + 4.0f, y + row_h + 2.0f, card_r - 4.0f, mode_y - 2.0f);
+    s.rc_display_mode = MakeRect(card_l + 4.0f, mode_y + 2.0f, card_r - 4.0f, mode_y + 48.0f);
+
+    if (show_monitor) {
+        float mon_y = mode_y + 50.0f;
+        s.rc_taskbar_monitor = MakeRect(card_l + 4.0f, mon_y + 2.0f, card_r - 4.0f, mon_y + 48.0f);
+        s.rc_gen_card        = MakeRect(card_l, y, card_r, mon_y + 92.0f);
+    } else {
+        s.rc_taskbar_monitor = {};
+        s.rc_gen_card        = MakeRect(card_l, y, card_r, mode_y + 52.0f);
+    }
+    y = s.rc_gen_card.bottom + 32.0f;
 
     /* 3 rows x 2 columns language selector grid inside its own rounded card */
     float cell_pad = 7.0f;
@@ -145,6 +166,9 @@ static bool EnsureSettingsResources(SettingsState &s) {
         mk(s.fmt_sec,   DWRITE_FONT_WEIGHT_REGULAR,   11.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
         mk(s.fmt_item,  DWRITE_FONT_WEIGHT_REGULAR,   12.6f, DWRITE_TEXT_ALIGNMENT_LEADING);
         mk(s.fmt_sub,   DWRITE_FONT_WEIGHT_REGULAR,   10.2f, DWRITE_TEXT_ALIGNMENT_LEADING);
+        CreateOctansTextFormat(s.dwrite.Get(), DWRITE_FONT_WEIGHT_REGULAR, 10.2f,
+                              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_FONT_STRETCH_NORMAL, false, s.fmt_hint);
+        if (s.fmt_hint) s.fmt_hint->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         mk(s.fmt_pill,  DWRITE_FONT_WEIGHT_REGULAR,   11.6f, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     if (!s.rt) {
@@ -164,6 +188,563 @@ static bool EnsureSettingsResources(SettingsState &s) {
 static void RepaintSettings(SettingsState &s) {
     if (s.hwnd) {
         InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
+}
+
+static const wchar_t *DescribeDisplayMode(BatteryDisplayMode mode) {
+    switch (mode) {
+        case DISPLAY_MODE_TASKBAR_ONLY: return Tr(STR_TASKBAR_ONLY);
+        case DISPLAY_MODE_BOTH:         return Tr(STR_TASKBAR_BOTH);
+        case DISPLAY_MODE_TRAY_ONLY:
+        default:                        return Tr(STR_TASKBAR_TRAY_ONLY);
+    }
+}
+
+static void FormatDisplayName(const wchar_t *device, wchar_t (&name)[64]) {
+    static constexpr wchar_t prefix[] = L"\\\\.\\DISPLAY";
+    constexpr size_t prefix_len = ARRAYSIZE(prefix) - 1;
+    const wchar_t *number = _wcsnicmp(device, prefix, prefix_len) == 0 ? device + prefix_len : device;
+    _snwprintf(name, ARRAYSIZE(name) - 1, Tr(STR_TASKBAR_DISPLAY_FMT), number);
+    name[ARRAYSIZE(name) - 1] = L'\0';
+}
+
+/* Unified Apple/Octans Direct2D custom dropdown popup (matches Settings & Popover Menu theme). */
+static constexpr int kMaxDropdownItems = 12;
+
+struct DropdownItem {
+    wchar_t label[96] = {};
+    wchar_t meta[48] = {};
+    wchar_t value[CCHDEVICENAME] = {};
+    bool selected = false;
+};
+
+struct DropdownPopupState {
+    HWND hwnd = nullptr;
+    HWND owner = nullptr;
+    UINT dpi = 96;
+    float logical_w = 244.0f;
+    float logical_h = 44.0f;
+    const DropdownItem *items = nullptr;
+    int count = 0;
+    int hover_index = -1;
+    int chosen_index = -1;
+    bool ready_for_dismiss = false;
+    bool done = false;
+    bool dismissed_outside_owner = false;
+    bool mouse_tracked = false;
+    D2D1_RECT_F item_rc[kMaxDropdownItems] = {};
+
+    ComPtr<ID2D1Factory> d2d_factory;
+    ComPtr<ID2D1DCRenderTarget> rt;
+    ComPtr<ID2D1StrokeStyle> round_stroke;
+    ComPtr<IDWriteFactory> dwrite;
+    ComPtr<IDWriteTextFormat> fmt_item;
+    ComPtr<IDWriteTextFormat> fmt_meta;
+};
+
+static bool EnsureDropdownResources(DropdownPopupState &d) {
+    if (!d.d2d_factory) {
+        D2D1_FACTORY_OPTIONS fo = {};
+        if (FAILED(D2D1CreateFactory(
+                D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                __uuidof(ID2D1Factory),
+                &fo,
+                d.d2d_factory.PutVoid()))) {
+            return false;
+        }
+        D2D1_STROKE_STYLE_PROPERTIES sp = {};
+        sp.startCap = D2D1_CAP_STYLE_ROUND;
+        sp.endCap = D2D1_CAP_STYLE_ROUND;
+        sp.lineJoin = D2D1_LINE_JOIN_ROUND;
+        d.d2d_factory->CreateStrokeStyle(sp, nullptr, 0, d.round_stroke.Put());
+    }
+    if (!d.dwrite) {
+        if (FAILED(DWriteCreateFactory(
+                DWRITE_FACTORY_TYPE_SHARED,
+                __uuidof(IDWriteFactory),
+                reinterpret_cast<IUnknown **>(d.dwrite.Put())))) {
+            return false;
+        }
+        CreateOctansTextFormat(d.dwrite.Get(), DWRITE_FONT_WEIGHT_REGULAR, 12.2f,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_FONT_STRETCH_NORMAL, true, d.fmt_item);
+        CreateOctansTextFormat(d.dwrite.Get(), DWRITE_FONT_WEIGHT_REGULAR, 10.4f,
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_FONT_STRETCH_NORMAL, true, d.fmt_meta);
+    }
+    if (!d.rt) {
+        D2D1_RENDER_TARGET_PROPERTIES rtp = {};
+        rtp.type = D2D1_RENDER_TARGET_TYPE_SOFTWARE;
+        rtp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        rtp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+        rtp.dpiX = static_cast<float>(d.dpi);
+        rtp.dpiY = static_cast<float>(d.dpi);
+        if (FAILED(d.d2d_factory->CreateDCRenderTarget(&rtp, d.rt.Put()))) {
+            return false;
+        }
+    }
+    return d.rt.Get() != nullptr;
+}
+
+static void RenderDropdownToDC(DropdownPopupState &d, HDC target_dc) {
+    if (!target_dc || !d.hwnd || !EnsureDropdownResources(d)) return;
+
+    RECT crc = {};
+    GetClientRect(d.hwnd, &crc);
+    int pw = crc.right - crc.left;
+    int ph = crc.bottom - crc.top;
+    if (pw < 2 || ph < 2) return;
+
+    HDC mem_dc = CreateCompatibleDC(target_dc);
+    HBITMAP bmp = CreateCompatibleBitmap(target_dc, pw, ph);
+    if (!mem_dc || !bmp) {
+        if (bmp) DeleteObject(bmp);
+        if (mem_dc) DeleteDC(mem_dc);
+        return;
+    }
+    HGDIOBJ old_bmp = SelectObject(mem_dc, bmp);
+
+    bool dk = GetState().is_dark;
+    ThemePalette pal = GetThemePalette(dk);
+    ID2D1DCRenderTarget *rt = d.rt.Get();
+
+    if (SUCCEEDED(rt->BindDC(mem_dc, &crc))) {
+        rt->BeginDraw();
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        ApplyCrispTextRenderingParams(d.dwrite.Get(), rt);
+
+        D2D1_COLOR_F bg_col  = dk ? HexColor(0x242429, 1.0f) : HexColor(0xFFFFFF, 1.0f);
+        D2D1_COLOR_F bd_col  = dk ? MakeColor(1, 1, 1, 0.14f) : MakeColor(0, 0, 0, 0.10f);
+        D2D1_COLOR_F row_hov = dk ? MakeColor(1, 1, 1, 0.085f) : MakeColor(0, 0, 0, 0.048f);
+        D2D1_COLOR_F accent  = dk ? HexColor(0x30D158, 1.0f) : HexColor(0x28B857, 1.0f);
+
+        rt->Clear(bg_col);
+
+        ComPtr<ID2D1SolidColorBrush> b;
+        rt->CreateSolidColorBrush(pal.text_primary, b.Put());
+        if (b) {
+            b->SetColor(bd_col);
+            rt->DrawRoundedRectangle(
+                MakeRoundedRect(MakeRect(0.5f, 0.5f, d.logical_w - 0.5f, d.logical_h - 0.5f), 7.5f, 7.5f),
+                b.Get(), 1.0f
+            );
+
+            for (int i = 0; i < d.count && i < kMaxDropdownItems; ++i) {
+                const DropdownItem &it = d.items[i];
+                const D2D1_RECT_F &r = d.item_rc[i];
+                bool hov = (d.hover_index == i);
+
+                if (it.selected) {
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, dk ? (hov ? 0.24f : 0.17f) : (hov ? 0.16f : 0.11f)));
+                    rt->FillRoundedRectangle(MakeRoundedRect(r, 6.5f, 6.5f), b.Get());
+                } else if (hov) {
+                    b->SetColor(row_hov);
+                    rt->FillRoundedRectangle(MakeRoundedRect(r, 6.5f, 6.5f), b.Get());
+                }
+
+                float right_limit = r.right - (it.selected ? 26.0f : 10.0f);
+                if (it.meta[0] && d.fmt_meta) {
+                    float meta_w = 72.0f;
+                    b->SetColor(pal.text_muted);
+                    rt->DrawText(it.meta, static_cast<UINT32>(wcslen(it.meta)), d.fmt_meta.Get(),
+                                 MakeRect(right_limit - meta_w, r.top, right_limit, r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    right_limit -= (meta_w + 4.0f);
+                }
+
+                if (d.fmt_item) {
+                    b->SetColor(it.selected ? accent : pal.text_primary);
+                    rt->DrawText(it.label, static_cast<UINT32>(wcslen(it.label)), d.fmt_item.Get(),
+                                 MakeRect(r.left + 10.0f, r.top, right_limit, r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+
+                if (it.selected) {
+                    float cx = r.right - 14.0f;
+                    float cy = (r.top + r.bottom) * 0.5f;
+                    b->SetColor(accent);
+                    rt->DrawLine(MakePt(cx - 3.6f, cy + 0.2f), MakePt(cx - 1.0f, cy + 2.8f), b.Get(), 1.55f, d.round_stroke.Get());
+                    rt->DrawLine(MakePt(cx - 1.0f, cy + 2.8f), MakePt(cx + 3.8f, cy - 2.6f), b.Get(), 1.55f, d.round_stroke.Get());
+                }
+            }
+        }
+
+        HRESULT hr = rt->EndDraw();
+        if (hr == D2DERR_RECREATE_TARGET) {
+            d.rt.Reset();
+        }
+    }
+
+    BitBlt(target_dc, 0, 0, pw, ph, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+}
+
+static int HitTestDropdown(const DropdownPopupState &d, float dx, float dy) {
+    for (int i = 0; i < d.count && i < kMaxDropdownItems; ++i) {
+        if (PtInS(d.item_rc[i], dx, dy)) return i;
+    }
+    return -1;
+}
+
+static void DismissDropdown(DropdownPopupState &d, bool outside_owner) {
+    if (d.done) return;
+    d.done = true;
+    d.dismissed_outside_owner = outside_owner;
+    if (d.hwnd) {
+        ShowWindow(d.hwnd, SW_HIDE);
+        PostMessageW(d.hwnd, WM_NULL, 0, 0);
+    }
+}
+
+static LRESULT CALLBACK DropdownWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto *d = reinterpret_cast<DropdownPopupState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto *cs = reinterpret_cast<CREATESTRUCTW *>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+
+        case WM_SETCURSOR:
+            if (d && LOWORD(lp) == HTCLIENT) {
+                SetCursor(LoadCursorW(nullptr, (d->hover_index >= 0) ? IDC_HAND : IDC_ARROW));
+                return TRUE;
+            }
+            break;
+
+        case WM_MOUSEMOVE:
+            if (d) {
+                if (!d->mouse_tracked) {
+                    TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+                    d->mouse_tracked = (TrackMouseEvent(&tme) != FALSE);
+                }
+                float scale = static_cast<float>(d->dpi) / 96.0f;
+                float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
+                float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
+                int hz = HitTestDropdown(*d, dx, dy);
+                if (hz != d->hover_index) {
+                    d->hover_index = hz;
+                    SetCursor(LoadCursorW(nullptr, (hz >= 0) ? IDC_HAND : IDC_ARROW));
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+
+        case WM_MOUSELEAVE:
+            if (d) {
+                d->mouse_tracked = false;
+                if (d->hover_index != -1) {
+                    d->hover_index = -1;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+
+        case WM_LBUTTONUP:
+            if (d) {
+                float scale = static_cast<float>(d->dpi) / 96.0f;
+                float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
+                float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
+                int hz = HitTestDropdown(*d, dx, dy);
+                if (hz >= 0 && hz < d->count) {
+                    d->chosen_index = hz;
+                    DismissDropdown(*d, false);
+                }
+            }
+            return 0;
+
+        case WM_KEYDOWN:
+            if (d) {
+                if (wp == VK_ESCAPE) {
+                    DismissDropdown(*d, false);
+                    return 0;
+                }
+                if (wp == VK_DOWN && d->count > 0) {
+                    d->hover_index = (d->hover_index + 1) % d->count;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (wp == VK_UP && d->count > 0) {
+                    d->hover_index = (d->hover_index <= 0) ? (d->count - 1) : (d->hover_index - 1);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if ((wp == VK_RETURN || wp == VK_SPACE) && d->hover_index >= 0 && d->hover_index < d->count) {
+                    d->chosen_index = d->hover_index;
+                    DismissDropdown(*d, false);
+                    return 0;
+                }
+            }
+            break;
+
+        case WM_ACTIVATE:
+            if (d && LOWORD(wp) == WA_INACTIVE && d->ready_for_dismiss) {
+                HWND activated = reinterpret_cast<HWND>(lp);
+                bool outside = (activated != d->owner);
+                if (outside && d->owner) {
+                    POINT cur = {};
+                    RECT orc = {};
+                    if (GetCursorPos(&cur) && GetWindowRect(d->owner, &orc) && PtInRect(&orc, cur)) {
+                        outside = false;
+                    }
+                }
+                DismissDropdown(*d, outside);
+            }
+            return 0;
+
+        case WM_ACTIVATEAPP:
+            if (d && wp == FALSE && d->ready_for_dismiss) {
+                DismissDropdown(*d, true);
+            }
+            return 0;
+
+        case WM_CANCELMODE:
+            if (d && d->ready_for_dismiss) {
+                DismissDropdown(*d, false);
+            }
+            return 0;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps = {};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            if (d) RenderDropdownToDC(*d, hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static int ShowSettingsDropdown(
+    SettingsState &s,
+    const D2D1_RECT_F &trigger_rc,
+    const DropdownItem *items,
+    int count,
+    bool *out_outside_owner
+) {
+    if (out_outside_owner) *out_outside_owner = false;
+    if (!s.hwnd || !items || count <= 0) return -1;
+    if (count > kMaxDropdownItems) count = kMaxDropdownItems;
+
+    static const wchar_t *kDropdownClass = L"OctansSettingsDropdownWnd";
+    static bool registered = false;
+    HINSTANCE hinst = GetModuleHandleW(nullptr);
+    if (!registered) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = DropdownWndProc;
+        wc.hInstance = hinst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kDropdownClass;
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+
+    DropdownPopupState d = {};
+    d.owner = s.hwnd;
+    d.dpi = s.dpi;
+    d.items = items;
+    d.count = count;
+    d.logical_w = trigger_rc.right - trigger_rc.left;
+    if (d.logical_w < 180.0f) d.logical_w = 180.0f;
+
+    const float pad = 5.0f;
+    const float row_h = 31.0f;
+    const float gap = 2.0f;
+    float y = pad;
+    for (int i = 0; i < count; ++i) {
+        d.item_rc[i] = MakeRect(pad, y, d.logical_w - pad, y + row_h);
+        if (items[i].selected) d.hover_index = i;
+        y += row_h + ((i + 1 < count) ? gap : 0.0f);
+    }
+    d.logical_h = y + pad;
+
+    float scale = static_cast<float>(d.dpi) / 96.0f;
+    int px_w = static_cast<int>(ceilf(d.logical_w * scale));
+    int px_h = static_cast<int>(ceilf(d.logical_h * scale));
+    int gap_px = static_cast<int>(ceilf(4.0f * scale));
+    int margin = static_cast<int>(ceilf(6.0f * scale));
+
+    POINT tl = { static_cast<LONG>(roundf(trigger_rc.left * scale)), static_cast<LONG>(roundf(trigger_rc.top * scale)) };
+    POINT bl = { static_cast<LONG>(roundf(trigger_rc.left * scale)), static_cast<LONG>(roundf(trigger_rc.bottom * scale)) };
+    ClientToScreen(s.hwnd, &tl);
+    ClientToScreen(s.hwnd, &bl);
+
+    int x = bl.x;
+    int py = bl.y + gap_px;
+    HMONITOR mon = MonitorFromWindow(s.hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        if (py + px_h > mi.rcWork.bottom - margin) {
+            py = tl.y - gap_px - px_h;
+        }
+        if (py < mi.rcWork.top + margin) py = mi.rcWork.top + margin;
+        if (x + px_w > mi.rcWork.right - margin) x = mi.rcWork.right - margin - px_w;
+        if (x < mi.rcWork.left + margin) x = mi.rcWork.left + margin;
+    }
+
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        kDropdownClass,
+        L"OctansDropdown",
+        WS_POPUP,
+        x, py, px_w, px_h,
+        s.hwnd,
+        nullptr,
+        hinst,
+        &d
+    );
+    if (!hwnd) return -1;
+    d.hwnd = hwnd;
+    DisableWindowIme(hwnd);
+
+    BOOL dark_val = GetState().is_dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, 20, &dark_val, sizeof(dark_val));
+    DWORD corner = 2; /* DWMWCP_ROUND */
+    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+
+    s.dropdown_open = true;
+    RepaintSettings(s);
+
+    d.ready_for_dismiss = false;
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    SetActiveWindow(hwnd);
+    InvalidateRect(hwnd, nullptr, FALSE);
+    UpdateWindow(hwnd);
+    d.ready_for_dismiss = true;
+
+    MSG msg = {};
+    BOOL gm = 0;
+    bool saw_wm_quit = false;
+    WPARAM quit_wp = 0;
+    while (!d.done && (gm = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        if (d.done) break;
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            DismissDropdown(d, false);
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (gm == 0 && !d.done) {
+        saw_wm_quit = true;
+        quit_wp = msg.wParam;
+    }
+
+    int chosen = d.chosen_index;
+    bool outside = d.dismissed_outside_owner;
+
+    d.rt.Reset();
+    d.round_stroke.Reset();
+    d.fmt_meta.Reset();
+    d.fmt_item.Reset();
+    d.dwrite.Reset();
+    d.d2d_factory.Reset();
+    DestroyWindow(hwnd);
+
+    s.dropdown_open = false;
+    s.open_dropdown_hit = SET_HIT_NONE;
+
+    if (saw_wm_quit) {
+        PostQuitMessage(static_cast<int>(quit_wp));
+    }
+    if (out_outside_owner) *out_outside_owner = outside;
+    return chosen;
+}
+
+struct MonitorCollectCtx {
+    DropdownItem *items;
+    int count;
+    int cap;
+};
+
+static BOOL CALLBACK CollectMonitorOption(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
+    auto *ctx = reinterpret_cast<MonitorCollectCtx *>(data);
+    if (!ctx || ctx->count >= ctx->cap) return FALSE;
+    MONITORINFOEXW info = {};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO *>(&info))) return TRUE;
+
+    DropdownItem &it = ctx->items[ctx->count++];
+    it = {};
+    wchar_t name[64] = {};
+    FormatDisplayName(info.szDevice, name);
+    wcsncpy(it.label, name, ARRAYSIZE(it.label) - 1);
+    _snwprintf(it.meta, ARRAYSIZE(it.meta) - 1, L"%ld\u00d7%ld",
+               info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top);
+    wcsncpy(it.value, info.szDevice, CCHDEVICENAME - 1);
+    it.selected = (_wcsicmp(info.szDevice, GetState().taskbar_display) == 0);
+    return TRUE;
+}
+
+static void DismissSettings(SettingsState &s);
+
+static void ShowDisplayModeDropdown(SettingsState &s) {
+    const BatteryDisplayMode cur = GetState().display_mode;
+    DropdownItem items[3] = {};
+    wcsncpy(items[0].label, Tr(STR_TASKBAR_TRAY_ONLY), ARRAYSIZE(items[0].label) - 1);
+    items[0].selected = (cur == DISPLAY_MODE_TRAY_ONLY);
+    wcsncpy(items[1].label, Tr(STR_TASKBAR_ONLY), ARRAYSIZE(items[1].label) - 1);
+    items[1].selected = (cur == DISPLAY_MODE_TASKBAR_ONLY);
+    wcsncpy(items[2].label, Tr(STR_TASKBAR_BOTH), ARRAYSIZE(items[2].label) - 1);
+    items[2].selected = (cur == DISPLAY_MODE_BOTH);
+
+    s.open_dropdown_hit = SET_HIT_DISPLAY_MODE;
+    bool outside = false;
+    int chosen = ShowSettingsDropdown(s, s.rc_display_mode, items, 3, &outside);
+    if (chosen >= 0 && chosen <= 2) {
+        BatteryDisplayMode next_mode = static_cast<BatteryDisplayMode>(chosen);
+        if (next_mode != cur) {
+            ActionSetDisplayMode(next_mode);
+            s.close_parent_chain = true;
+            DismissSettings(s);
+            return;
+        }
+    }
+    if (outside && chosen < 0) {
+        DismissSettings(s);
+        return;
+    }
+    if (!s.done && s.hwnd) {
+        SetForegroundWindow(s.hwnd);
+        SetActiveWindow(s.hwnd);
+        RepaintSettings(s);
+    }
+}
+
+static void ShowTaskbarMonitorDropdown(SettingsState &s) {
+    DropdownItem items[kMaxDropdownItems] = {};
+    MonitorCollectCtx ctx = { items, 0, kMaxDropdownItems };
+    EnumDisplayMonitors(nullptr, nullptr, CollectMonitorOption, reinterpret_cast<LPARAM>(&ctx));
+    if (ctx.count <= 0) return;
+
+    s.open_dropdown_hit = SET_HIT_TASKBAR_MONITOR;
+    bool outside = false;
+    int chosen = ShowSettingsDropdown(s, s.rc_taskbar_monitor, items, ctx.count, &outside);
+    if (chosen >= 0 && chosen < ctx.count && items[chosen].value[0]) {
+        if (_wcsicmp(items[chosen].value, GetState().taskbar_display) != 0) {
+            ActionSetTaskbarDisplay(items[chosen].value);
+            s.close_parent_chain = true;
+            DismissSettings(s);
+            return;
+        }
+    }
+    if (outside && chosen < 0) {
+        DismissSettings(s);
+        return;
+    }
+    if (!s.done && s.hwnd) {
+        SetForegroundWindow(s.hwnd);
+        SetActiveWindow(s.hwnd);
+        RepaintSettings(s);
     }
 }
 
@@ -316,10 +897,67 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             };
 
             draw_switch_row(s.rc_autostart, SET_HIT_AUTOSTART, Tr(STR_AUTOSTART), Tr(STR_AUTOSTART_DESC), s.auto_pos);
-            float mid_y = (s.rc_gen_card.top + s.rc_gen_card.bottom) * 0.5f;
+            float mid_y = (s.rc_autostart.bottom + s.rc_auto_update.top) * 0.5f;
             b->SetColor(div_col);
             rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, mid_y), MakePt(s.rc_gen_card.right - 12.0f, mid_y), b.Get(), 1.0f);
             draw_switch_row(s.rc_auto_update, SET_HIT_AUTO_UPDATE, Tr(STR_AUTO_UPDATE), Tr(STR_AUTO_UPDATE_DESC), s.upd_pos);
+
+            auto draw_dropdown_row = [&](const D2D1_RECT_F &r, int hit, const wchar_t *title, const wchar_t *value) {
+                bool is_open = (s.open_dropdown_hit == hit);
+                bool is_focused = (s.focused_hit == hit);
+                if (is_open) {
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, dk ? 0.14f : 0.09f));
+                    rt->FillRoundedRectangle(MakeRoundedRect(r, 7.5f, 7.5f), b.Get());
+                } else if (s.hover_zone == hit) {
+                    b->SetColor(row_hov);
+                    rt->FillRoundedRectangle(MakeRoundedRect(r, 7.5f, 7.5f), b.Get());
+                }
+                if (is_open || is_focused) {
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, is_open ? 0.65f : 0.90f));
+                    rt->DrawRoundedRectangle(
+                        MakeRoundedRect(MakeRect(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), 7.0f, 7.0f),
+                        b.Get(), 1.0f
+                    );
+                }
+                b->SetColor(pal.text_primary);
+                rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
+                             MakeRect(r.left + 10.0f, r.top + 6.0f, r.right - 28.0f, r.top + 25.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                b->SetColor(is_open ? accent : pal.text_muted);
+                rt->DrawText(value, static_cast<UINT32>(wcslen(value)), s.fmt_sub.Get(),
+                             MakeRect(r.left + 10.0f, r.top + 24.0f, r.right - 28.0f, r.bottom - 3.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                float arrow_x = r.right - 16.0f;
+                float arrow_y = (r.top + r.bottom) * 0.5f;
+                float dir = is_open ? -1.0f : 1.0f;
+                b->SetColor(is_open ? accent : pal.text_muted);
+                rt->DrawLine(MakePt(arrow_x - 3.8f, arrow_y - 1.8f * dir), MakePt(arrow_x, arrow_y + 2.0f * dir), b.Get(), 1.35f, s.round_stroke.Get());
+                rt->DrawLine(MakePt(arrow_x, arrow_y + 2.0f * dir), MakePt(arrow_x + 3.8f, arrow_y - 1.8f * dir), b.Get(), 1.35f, s.round_stroke.Get());
+            };
+
+            float mode_divider = (s.rc_auto_update.bottom + s.rc_display_mode.top) * 0.5f;
+            b->SetColor(div_col);
+            rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, mode_divider), MakePt(s.rc_gen_card.right - 12.0f, mode_divider), b.Get(), 1.0f);
+            draw_dropdown_row(s.rc_display_mode, SET_HIT_DISPLAY_MODE, Tr(STR_TASKBAR_BATTERY), DescribeDisplayMode(st.display_mode));
+
+            if (st.display_mode != DISPLAY_MODE_TRAY_ONLY && s.rc_taskbar_monitor.bottom > s.rc_taskbar_monitor.top) {
+                float mon_divider = (s.rc_display_mode.bottom + s.rc_taskbar_monitor.top) * 0.5f;
+                b->SetColor(div_col);
+                rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, mon_divider), MakePt(s.rc_gen_card.right - 12.0f, mon_divider), b.Get(), 1.0f);
+                wchar_t monitor_name[64] = {};
+                if (st.taskbar_display[0]) {
+                    FormatDisplayName(st.taskbar_display, monitor_name);
+                } else {
+                    FormatDisplayName(L"1", monitor_name);
+                }
+                draw_dropdown_row(s.rc_taskbar_monitor, SET_HIT_TASKBAR_MONITOR, Tr(STR_TASKBAR_MONITOR), monitor_name);
+
+                const wchar_t *display_hint = Tr(STR_TASKBAR_MULTI_MONITOR_HINT);
+                if (s.fmt_hint) {
+                    b->SetColor(pal.text_muted);
+                    rt->DrawText(display_hint, static_cast<UINT32>(wcslen(display_hint)), s.fmt_hint.Get(),
+                                 MakeRect(s.rc_taskbar_monitor.left + 10.0f, s.rc_taskbar_monitor.bottom,
+                                          s.rc_taskbar_monitor.right - 10.0f, s.rc_gen_card.bottom - 4.0f), b.Get());
+                }
+            }
 
             /* Section 2: Interface Language Card */
             b->SetColor(pal.text_secondary);
@@ -412,6 +1050,8 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
     if (PtInS(s.rc_close, dx, dy)) return SET_HIT_CLOSE;
     if (PtInS(s.rc_autostart, dx, dy)) return SET_HIT_AUTOSTART;
     if (PtInS(s.rc_auto_update, dx, dy)) return SET_HIT_AUTO_UPDATE;
+    if (PtInS(s.rc_display_mode, dx, dy)) return SET_HIT_DISPLAY_MODE;
+    if (PtInS(s.rc_taskbar_monitor, dx, dy)) return SET_HIT_TASKBAR_MONITOR;
     for (int i = 0; i < UI_LANG_COUNT; ++i) {
         if (PtInS(s.rc_lang[i], dx, dy)) return SET_HIT_LANG_0 + i;
     }
@@ -515,6 +1155,10 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ActionToggleAutoCheckUpdates();
                     s->upd_target = GetState().auto_check_updates ? 1.0f : 0.0f;
                     StartSettingsAnim(*s);
+                } else if (hz == SET_HIT_DISPLAY_MODE) {
+                    ShowDisplayModeDropdown(*s);
+                } else if (hz == SET_HIT_TASKBAR_MONITOR) {
+                    ShowTaskbarMonitorDropdown(*s);
                 } else if (hz >= SET_HIT_LANG_0 && hz < SET_HIT_LANG_0 + UI_LANG_COUNT) {
                     ActionSetLanguage(static_cast<UiLanguage>(hz - SET_HIT_LANG_0));
                     RepaintSettings(*s);
@@ -527,16 +1171,38 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 DismissSettings(*s);
                 return 0;
             }
+            if (s && wp == VK_TAB) {
+                bool has_mon = (GetState().display_mode != DISPLAY_MODE_TRAY_ONLY);
+                if (s->focused_hit == SET_HIT_NONE) {
+                    s->focused_hit = SET_HIT_DISPLAY_MODE;
+                } else if (s->focused_hit == SET_HIT_DISPLAY_MODE && has_mon) {
+                    s->focused_hit = SET_HIT_TASKBAR_MONITOR;
+                } else {
+                    s->focused_hit = SET_HIT_NONE;
+                }
+                RepaintSettings(*s);
+                return 0;
+            }
+            if (s && (wp == VK_RETURN || wp == VK_SPACE)) {
+                if (s->focused_hit == SET_HIT_DISPLAY_MODE) {
+                    ShowDisplayModeDropdown(*s);
+                    return 0;
+                }
+                if (s->focused_hit == SET_HIT_TASKBAR_MONITOR && GetState().display_mode != DISPLAY_MODE_TRAY_ONLY) {
+                    ShowTaskbarMonitorDropdown(*s);
+                    return 0;
+                }
+            }
             break;
 
         case WM_ACTIVATE:
-            if (s && LOWORD(wp) == WA_INACTIVE && s->ready_for_dismiss) {
+            if (s && LOWORD(wp) == WA_INACTIVE && s->ready_for_dismiss && !s->dropdown_open) {
                 DismissSettings(*s);
             }
             return 0;
 
         case WM_ACTIVATEAPP:
-            if (s && wp == FALSE && s->ready_for_dismiss) {
+            if (s && wp == FALSE && s->ready_for_dismiss && !s->dropdown_open) {
                 DismissSettings(*s);
             }
             return 0;
@@ -562,7 +1228,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void ShowSettingsDialog(HWND owner) {
+bool ShowSettingsDialog(HWND owner) {
     static const wchar_t *kClassName = L"OctansSettingsWnd";
     static bool registered = false;
     HINSTANCE hinst = GetModuleHandleW(nullptr);
@@ -635,7 +1301,7 @@ void ShowSettingsDialog(HWND owner) {
         hinst,
         &s
     );
-    if (!hwnd) return;
+    if (!hwnd) return false;
     s.hwnd = hwnd;
     DisableWindowIme(hwnd);
 
@@ -677,6 +1343,7 @@ void ShowSettingsDialog(HWND owner) {
     s.rt.Reset();
     s.round_stroke.Reset();
     s.fmt_pill.Reset();
+    s.fmt_hint.Reset();
     s.fmt_sub.Reset();
     s.fmt_item.Reset();
     s.fmt_sec.Reset();
@@ -687,10 +1354,11 @@ void ShowSettingsDialog(HWND owner) {
 
     if (saw_wm_quit) {
         PostQuitMessage(static_cast<int>(quit_wp));
-    } else if (owner && IsWindow(owner) && IsWindowVisible(owner)) {
+    } else if (!s.close_parent_chain && owner && IsWindow(owner) && IsWindowVisible(owner)) {
         SetForegroundWindow(owner);
         SetActiveWindow(owner);
     }
+    return s.close_parent_chain;
 }
 
 } /* namespace octans_ui */

@@ -40,8 +40,16 @@ static constexpr UINT WM_APP_TRAY_CALLBACK    = WM_APP + 10;
 static constexpr UINT WM_APP_DEVICES_UPDATED  = WM_APP + 11;
 static constexpr UINT WM_APP_SHOW_PANEL       = WM_APP + 12;
 static constexpr UINT WM_APP_HIDE_PANEL       = WM_APP + 13;
-static constexpr UINT WM_APP_THEME_CHANGED    = WM_APP + 14;
-static constexpr UINT WM_APP_BG_UPDATE_DONE   = WM_APP + 15;
+static constexpr UINT WM_APP_THEME_CHANGED         = WM_APP + 14;
+static constexpr UINT WM_APP_BG_UPDATE_DONE        = WM_APP + 15;
+static constexpr UINT WM_APP_TASKBAR_RIGHT_CLICK   = WM_APP + 16;
+static constexpr UINT WM_APP_TASKBAR_STATE_CHANGED = WM_APP + 17;
+
+enum BatteryDisplayMode : uint8_t {
+    DISPLAY_MODE_TRAY_ONLY    = 0, /* System tray only (default) */
+    DISPLAY_MODE_TASKBAR_ONLY = 1, /* Taskbar capsule only (tray icons hidden when taskbar is available) */
+    DISPLAY_MODE_BOTH         = 2  /* Both system tray and taskbar capsule */
+};
 
 enum TrayStyle : uint8_t {
     TRAY_STYLE_OCTANS = 0, /* Scheme 1 (Default): Liquid silhouette fill with 3-stop gradient (+ flowing wave in panel) */
@@ -312,6 +320,8 @@ struct UiState {
     TrayStyle tray_style = TRAY_STYLE_OCTANS;
     UiLanguage language = UI_LANG_ZH_CN;
     float tray_scale = 0.0f;
+    BatteryDisplayMode display_mode = DISPLAY_MODE_TRAY_ONLY;
+    wchar_t taskbar_display[CCHDEVICENAME] = {};
     bool has_custom_panel_pos = false;
     int custom_panel_x = 0;
     int custom_panel_y = 0;
@@ -424,6 +434,11 @@ void ActionSavePanelPosition(int x, int y);
 void ActionResetPanelPosition();
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
+void ActionSetDisplayMode(BatteryDisplayMode mode);
+void ActionSetTaskbarDisplay(const wchar_t *display);
+void ActionTaskbarLeftClick(int anchor_x, int anchor_y);
+void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id);
+void ActionTaskbarAvailabilityChanged();
 void ActionSetLanguage(UiLanguage lang);
 void ActionShowAboutDialog();
 void ActionRunDemoAction(int action_id);

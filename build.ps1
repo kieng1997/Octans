@@ -61,6 +61,7 @@ $uiSources = @(
     "ui\ui_brand.cpp",
     "ui\ui_glyphs.cpp",
     "ui\ui_tray.cpp",
+    "ui\ui_taskbar.cpp",
     "ui\ui_rename_dlg.cpp",
     "ui\ui_updater.cpp",
     "ui\ui_about_dlg.cpp",
@@ -71,7 +72,7 @@ $uiSources = @(
 )
 
 $backendLibs = @("-lhid", "-lsetupapi", "-lcfgmgr32", "-ladvapi32", "-lole32", "-luuid")
-$uiLibs      = @("-ld2d1", "-ldwrite", "-ldwmapi", "-lshell32", "-luser32", "-lgdi32", "-lole32", "-ladvapi32", "-lwinmm", "-luuid")
+$uiLibs      = @("-ld2d1", "-ldwrite", "-ldwmapi", "-lshell32", "-luser32", "-lgdi32", "-lole32", "-loleacc", "-ladvapi32", "-lwinmm", "-luuid")
 
 Write-Host "`n[1/7] Checking include/octans_ui_api.h C++ compatibility..."
 & clang++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror -x c++ -Iinclude include\octans_ui_api.h
