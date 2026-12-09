@@ -21,6 +21,14 @@ int octans_proto_parse_razer90(const uint8_t *buf,
                                uint8_t expected_cmd,
                                uint8_t *out_status,
                                uint8_t *out_val);
+/* Same frame, but the answer must echo `expected_tx` (0xFF = accept any). Receivers push
+ * unsolicited frames (transaction 0x1C / cmd 0x93) that must never be read as a level. */
+int octans_proto_parse_razer90_tx(const uint8_t *buf,
+                                  size_t len,
+                                  uint8_t expected_cmd,
+                                  uint8_t expected_tx,
+                                  uint8_t *out_status,
+                                  uint8_t *out_val);
 void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]);
 int octans_proto_parse_razer_pa(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
 void octans_proto_build_razer_kitty_v3(uint8_t cmd_id, int wireless, uint8_t out64[64]);

@@ -730,7 +730,7 @@ static void test_keyboards_and_independent(void) {
     ASSERT_EQ_INT(0x33, sem_req[4]);
     ASSERT_EQ_INT(0x0E, sem_req[5]);
 
-    const uint8_t sem_chg[8] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x61, 0x01, 0x00}; /* 97% charging */
+    const uint8_t sem_chg[8] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x61, 0x01, 0x01}; /* 97% charging */
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_chg, 8, &r));
     ASSERT_EQ_INT(0x61, r.battery_percent);
@@ -1723,10 +1723,10 @@ static void test_new_vendor_protocols(void) {
     ASSERT_EQ_INT((int)VAR_SS_GAMEBUDS, var_gb);
 
     /* 12. HyperX Cloud Flight */
-    uint8_t hxf[20] = {0x21, 0xFF, 0x05, 0x0E, 0xD8}; /* 3800 mV -> 50% */
+    uint8_t hxf[20] = {0x21, 0xFF, 0x05, 0x0E, 0xD8}; /* 3800 mV -> firmware step 55% */
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_hyperx(hxf, sizeof(hxf), VAR_HX_FLIGHT, &r));
-    ASSERT_EQ_INT(50, r.battery_percent);
+    ASSERT_EQ_INT(55, r.battery_percent);
     ASSERT_EQ_INT(3800, r.voltage_mv);
 
     /* 13. EPOS H3PRO Hybrid */
@@ -9383,7 +9383,206 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(k98_long, sizeof(k98_long), 0, &r));
 }
 
+/* ---- PR #137: Razer DeathAdder V3 Pro / LANGTU L99 / HyperX Cloud Flight ---- */
+static void test_dav3_langtu_and_cloud_flight(void) {
+    octans_proto_reading_t r;
+    octans_hid_info_t info;
+    uint8_t st = 0, val = 0;
+
+    /* 1. Razer 90-byte reply must echo the transaction id we sent. */
+    uint8_t rz91[91];
+    memset(rz91, 0, sizeof(rz91));
+    rz91[0] = 0x00u; rz91[1] = 0x02u; rz91[2] = 0x1Fu;   /* report id, status OK, tx */
+    rz91[6] = 0x02u; rz91[7] = 0x07u; rz91[8] = 0x80u;   /* data size, class, cmd */
+    rz91[10] = 0xABu;                                     /* raw level 171 -> 67% */
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(rz91, sizeof(rz91), 0x80u, 0x1Fu, &st, &val));
+    ASSERT_EQ_INT(0x02, st);
+    ASSERT_EQ_INT(0xAB, val);
+
+    uint8_t rz_push[91];
+    memcpy(rz_push, rz91, sizeof(rz_push));
+    rz_push[2] = 0x1Cu; /* unsolicited receiver push */
+    ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(rz_push, sizeof(rz_push), 0x80u, 0x1Fu, &st, &val));
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90(rz_push, sizeof(rz_push), 0x80u, &st, &val));
+
+    /* 2. Exact Razer rows: 00B6 cabled, 00B7 receiver. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x1532u; info.pid = 0x00B7u; info.usage_page = 0x0001u; info.usage = 0x0002u;
+    info.input_len = 9u; info.feature_len = 91u; info.is_system_exclusive = 1;
+    int var_rz = -1, conn_rz = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+            var_rz = (int)g_protocols[i].variant;
+            conn_rz = (int)g_protocols[i].conn;
+            break;
+        }
+    }
+    ASSERT_EQ_INT((int)VAR_RAZER90_MOUSE, var_rz);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, conn_rz);
+
+    info.pid = 0x00B6u;
+    conn_rz = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+            conn_rz = (int)g_protocols[i].conn;
+            break;
+        }
+    }
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, conn_rz);
+
+    /* 3. Semico AA55: p[4] must echo 0x0E, p[6] is the link, p[7] the charge flag. */
+    const uint8_t sem_real[15] = {0x00, 0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x00, 0x00, 0x00,
+                                  0x1A, 0x2C, 0xB0, 0x02, 0x00, 0x08}; /* captured: keyboard off */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_real, sizeof(sem_real), &r));
+    ASSERT_EQ_INT(1, r.offline);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    /* The echoed VID:PID 1A2C:B002 names ASCII LANGTU L99 behind the shared dongle. */
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"LANGTU L99"));
+    ASSERT_EQ_INT(0, wcscmp(r.brand, L"LANGTU"));
+
+    const uint8_t sem_24g_chg[9] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x61, 0x01, 0x01, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_24g_chg, sizeof(sem_24g_chg), &r));
+    ASSERT_EQ_INT(97, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    const uint8_t sem_24g_dis[9] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x50, 0x01, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_24g_dis, sizeof(sem_24g_dis), &r));
+    ASSERT_EQ_INT(80, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    const uint8_t sem_usb[9] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x64, 0x03, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_usb, sizeof(sem_usb), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)r.conn);
+
+    const uint8_t sem_other_cmd[9] = {0xAA, 0x55, 0xCC, 0x33, 0x07, 0x50, 0x01, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_semico_aa55(sem_other_cmd, sizeof(sem_other_cmd), &r));
+
+    /* Shared 1A2C:8FFF safety: non-L99 frames (other PID, wrong VID, or short frame) must keep
+     * original device brand/name untouched so AJAZZ AK820 Max/Plus is never overwritten. */
+    const uint8_t sem_ajazz[14] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x50, 0x01, 0x00,
+                                   0x1A, 0x2C, 0x12, 0x34, 0x00, 0x08};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_ajazz, sizeof(sem_ajazz), &r));
+    ASSERT_EQ_INT(0, r.name[0]);
+    ASSERT_EQ_INT(0, r.brand[0]);
+
+    const uint8_t sem_wrong_vid[14] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x50, 0x01, 0x00,
+                                       0x12, 0x34, 0xB0, 0x02, 0x00, 0x08};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_wrong_vid, sizeof(sem_wrong_vid), &r));
+    ASSERT_EQ_INT(0, r.name[0]);
+    ASSERT_EQ_INT(0, r.brand[0]);
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_24g_dis, sizeof(sem_24g_dis), &r));
+    ASSERT_EQ_INT(0, r.name[0]);
+    ASSERT_EQ_INT(0, r.brand[0]);
+
+    /* 4. Semico guard: only the 64/65-byte vendor collection is ever probed. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x1A2Cu; info.pid = 0x8FFFu; info.usage_page = 0xFF02u; info.usage = 0x0002u;
+    info.interface_num = 0; info.input_len = 65u; info.output_len = 65u;
+    int var_lt = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { var_lt = (int)g_protocols[i].variant; break; }
+    }
+    ASSERT_EQ_INT((int)VAR_KB_SEMICO_AA55, var_lt);
+
+    info.input_len = 8u; info.output_len = 0u; /* sibling keyboard collection */
+    int semico_hit = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info) &&
+            g_protocols[i].variant == VAR_KB_SEMICO_AA55) { semico_hit = 1; break; }
+    }
+    ASSERT_EQ_INT(0, semico_hit);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x1A2Cu; info.pid = 0xB002u; info.usage_page = 0xFF02u; info.usage = 0x0002u;
+    info.input_len = 65u; info.output_len = 65u;
+    int conn_lt = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { conn_lt = (int)g_protocols[i].conn; break; }
+    }
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, conn_lt);
+
+    info.pid = 0xB807u;
+    conn_lt = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { conn_lt = (int)g_protocols[i].conn; break; }
+    }
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, conn_lt);
+
+    /* 5. HyperX Cloud Flight: report id 0x21 required, 15/20-byte answers. */
+    uint8_t hxf15[15] = {0x21, 0xFF, 0x05, 0x0E, 0xD8};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hyperx(hxf15, sizeof(hxf15), VAR_HX_FLIGHT, &r));
+    ASSERT_EQ_INT(55, r.battery_percent);
+
+    /* Captured from the real 0951:1723 dongle: 3880 mV, NGENUITY renders 75%. */
+    uint8_t hxf_live[20] = {0x21, 0xFF, 0x05, 0x0F, 0x28};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hyperx(hxf_live, sizeof(hxf_live), VAR_HX_FLIGHT, &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_EQ_INT(3880, r.voltage_mv);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t hxf_bad_rid[20] = {0x22, 0xFF, 0x05, 0x0E, 0xD8};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_hyperx(hxf_bad_rid, sizeof(hxf_bad_rid), VAR_HX_FLIGHT, &r));
+
+    uint8_t hxf_chg[20] = {0x21, 0xFF, 0x05, 0x10, 0xC8}; /* 4296 mV */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hyperx(hxf_chg, sizeof(hxf_chg), VAR_HX_FLIGHT, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    uint8_t hxf_full[20] = {0x21, 0xFF, 0x05, 0x10, 0x0B}; /* 4107 mV: topped off */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hyperx(hxf_full, sizeof(hxf_full), VAR_HX_FLIGHT, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    uint8_t hxf_zero[20] = {0x21, 0xFF, 0x05, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_hyperx(hxf_zero, sizeof(hxf_zero), VAR_HX_FLIGHT, &r));
+
+    /* 6. Cloud Flight collection guard: only Usage 0x0303 with 20/20 claims the row. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x0951u; info.pid = 0x1723u; info.interface_num = 3;
+    info.usage_page = 0xFF90u; info.usage = 0x0303u; info.input_len = 20u; info.output_len = 20u;
+    int var_hx = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { var_hx = (int)g_protocols[i].variant; break; }
+    }
+    ASSERT_EQ_INT((int)VAR_HX_FLIGHT, var_hx);
+
+    const uint16_t bad_up[3] = { 0xFF00u, 0xFFC0u, 0x000Cu };
+    const uint16_t bad_u[3]  = { 0x0001u, 0x0001u, 0x0001u };
+    const uint16_t bad_in[3] = { 64u, 2u, 5u };
+    const uint16_t bad_out[3] = { 64u, 0u, 0u };
+    for (int k = 0; k < 3; ++k) {
+        memset(&info, 0, sizeof(info));
+        info.vid = 0x0951u; info.pid = 0x1723u; info.interface_num = 3;
+        info.usage_page = bad_up[k]; info.usage = bad_u[k];
+        info.input_len = bad_in[k]; info.output_len = bad_out[k];
+        int hit = 0;
+        for (size_t i = 0; i < g_protocols_count; ++i) {
+            if (octans_proto_matches_iface(&g_protocols[i], &info) &&
+                g_protocols[i].variant == VAR_HX_FLIGHT) { hit = 1; break; }
+        }
+        ASSERT_EQ_INT(0, hit);
+    }
+}
+
 int main(void) {
+    test_dav3_langtu_and_cloud_flight();
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
     test_hp_e1lv_24g();

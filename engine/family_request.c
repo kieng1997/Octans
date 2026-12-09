@@ -35,11 +35,12 @@ void octans_proto_build_razer90(uint8_t tx_id, uint8_t cmd_id, uint8_t out91[91]
     f[89] = 0x00u;
 }
 
-int octans_proto_parse_razer90(const uint8_t *buf,
-                               size_t len,
-                               uint8_t expected_cmd,
-                               uint8_t *out_status,
-                               uint8_t *out_val) {
+int octans_proto_parse_razer90_tx(const uint8_t *buf,
+                                  size_t len,
+                                  uint8_t expected_cmd,
+                                  uint8_t expected_tx,
+                                  uint8_t *out_status,
+                                  uint8_t *out_val) {
     if (!buf || len < 90u) return 0;
     const uint8_t *f = buf;
     if (len >= 91u && buf[7] == 0x07u && buf[8] == expected_cmd &&
@@ -49,9 +50,18 @@ int octans_proto_parse_razer90(const uint8_t *buf,
     if (f[2] != 0x00u || f[3] != 0x00u || f[6] != 0x07u || f[7] != expected_cmd) {
         return 0;
     }
+    if (expected_tx != 0xFFu && f[1] != expected_tx) return 0;
     if (out_status) *out_status = f[0];
     if (out_val) *out_val = f[9];
     return 1;
+}
+
+int octans_proto_parse_razer90(const uint8_t *buf,
+                               size_t len,
+                               uint8_t expected_cmd,
+                               uint8_t *out_status,
+                               uint8_t *out_val) {
+    return octans_proto_parse_razer90_tx(buf, len, expected_cmd, 0xFFu, out_status, out_val);
 }
 
 void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]) {
@@ -1063,31 +1073,56 @@ int octans_proto_parse_hyperx(const uint8_t *buf,
         return 0;
     }
 
-    if (var == VAR_HX_FLIGHT && (len == 15u || len == 20u || (len >= 15u && buf[0] == 0x21u))) {
+    if (var == VAR_HX_FLIGHT && (len == 15u || len == 20u) && buf[0] == 0x21u) {
         uint16_t mv = (uint16_t)(((uint16_t)buf[3] << 8) | buf[4]);
-        if (mv == 0u) return 0;
+        if (mv == 0u || mv > 4700u) return 0;
         out->voltage_mv = mv;
         out->is_estimated = 1;
-        if (mv > 0x100Bu) {
+        if (mv >= 0x1014u) { /* 4116 mV and above: the headset is on its charger */
             out->battery_percent = 100;
             out->power_state = OCTANS_PWR_CHARGING;
             out->valid = 1;
             return 1;
         }
-        static const uint16_t k_mv[9] = {3300u, 3648u, 3700u, 3750u, 3800u, 3850u, 3900u, 3940u, 3975u};
-        static const uint8_t  k_pc[9] = {0u,    5u,    15u,   30u,   50u,   70u,   85u,   95u,   100u};
+        if (mv >= 0x1000u) { /* 4096..4115 mV: topped off */
+            out->battery_percent = 100;
+            out->power_state = OCTANS_PWR_FULL;
+            out->valid = 1;
+            return 1;
+        }
+        /* The firmware answers in 5% steps keyed on the low voltage byte, which is what
+         * NGENUITY renders (3880 mV = 0x0F28 shows 75%, not the 79% of a smooth curve). */
         int pct = 0;
-        if (mv <= k_mv[0]) {
-            pct = 0;
-        } else if (mv >= k_mv[8]) {
+        if (buf[3] == 0x0Fu) {
+            static const uint8_t k_lim[6] = { 20u, 50u, 70u, 100u, 120u, 130u };
+            static const uint8_t k_pc[6]  = { 70u, 75u, 80u, 85u, 90u, 95u };
             pct = 100;
+            for (int i = 0; i < 6; ++i) {
+                if (buf[4] < k_lim[i]) { pct = (int)k_pc[i]; break; }
+            }
+        } else if (buf[3] == 0x0Eu) {
+            static const uint8_t k_lim[11] = { 90u, 120u, 149u, 160u, 170u, 180u, 190u, 200u, 210u, 220u, 240u };
+            static const uint8_t k_pc[11]  = { 10u, 15u, 20u, 25u, 30u, 35u, 40u, 45u, 50u, 55u, 60u };
+            pct = 65;
+            for (int i = 0; i < 11; ++i) {
+                if (buf[4] < k_lim[i]) { pct = (int)k_pc[i]; break; }
+            }
         } else {
-            for (size_t i = 0; i < 8u; ++i) {
-                if (mv <= k_mv[i + 1u]) {
-                    uint32_t num = (uint32_t)(mv - k_mv[i]) * (uint32_t)(k_pc[i + 1u] - k_pc[i]);
-                    uint32_t den = (uint32_t)(k_mv[i + 1u] - k_mv[i]);
-                    pct = (int)k_pc[i] + (int)octans_round_div(num, den);
-                    break;
+            /* Below 3584 mV the firmware stops reporting steps: fall back to the curve. */
+            static const uint16_t k_mv[9] = {3300u, 3648u, 3700u, 3750u, 3800u, 3850u, 3900u, 3940u, 3975u};
+            static const uint8_t  k_pc[9] = {0u,    5u,    15u,   30u,   50u,   70u,   85u,   95u,   100u};
+            if (mv <= k_mv[0]) {
+                pct = 0;
+            } else if (mv >= k_mv[8]) {
+                pct = 100;
+            } else {
+                for (size_t i = 0; i < 8u; ++i) {
+                    if (mv <= k_mv[i + 1u]) {
+                        uint32_t num = (uint32_t)(mv - k_mv[i]) * (uint32_t)(k_pc[i + 1u] - k_pc[i]);
+                        uint32_t den = (uint32_t)(k_mv[i + 1u] - k_mv[i]);
+                        pct = (int)k_pc[i] + (int)octans_round_div(num, den);
+                        break;
+                    }
                 }
             }
         }
@@ -1440,19 +1475,39 @@ int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_
     } else {
         return 0;
     }
+    /* Only the 0x0E status answer may be read as a level: the same AA55CC33 header also
+     * carries other commands on these shared Shinetek dongles. */
+    if (p[4] != 0x0Eu) return 0;
+
+    size_t avail = len - (size_t)(p - buf);
+    /* The receiver echoes the keyboard's own VID:PID; that is how the vendor driver tells
+     * which board sits behind a shared 1A2C:8FFF dongle. */
+    if (avail >= 12u) {
+        uint16_t real_vid = (uint16_t)(((uint16_t)p[8] << 8) | p[9]);
+        uint16_t real_pid = (uint16_t)(((uint16_t)p[10] << 8) | p[11]);
+        if (real_vid == 0x1A2Cu && (real_pid == 0xB002u || real_pid == 0xB807u)) {
+            wcsncpy(out->brand, L"LANGTU", 31);
+            out->brand[31] = L'\0';
+            wcsncpy(out->name, L"LANGTU L99", 63);
+            out->name[63] = L'\0';
+        }
+    }
 
     uint8_t pct = p[5];
-    uint8_t st = p[6];
-    if (st == 0u) {
+    uint8_t link = p[6];               /* 0 = offline, 1 = 2.4G, 3 = USB cable */
+    if (link == 0u) {
         out->offline = 1;
         out->power_state = OCTANS_PWR_OFFLINE;
         return 1;
     }
     if (pct > 100u) return 0;
+    uint8_t chg = (avail >= 8u) ? p[7] : 0u;  /* vendor charge flag (LANGTU web driver) */
     out->battery_percent = (int8_t)pct;
-    out->power_state = (st == 3u) ? OCTANS_PWR_FULL
-                      : (st == 1u ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
-    if (st == 3u) out->conn = OCTANS_CONN_WIRED;
+    /* A keyboard on its USB cable charges by definition, even with a clear charge flag. */
+    int charging = (chg != 0u) || (link == 3u);
+    out->power_state = charging ? (pct >= 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                                : OCTANS_PWR_DISCHARGING;
+    if (link == 3u) out->conn = OCTANS_CONN_WIRED;
     out->valid = 1;
     return 1;
 }
@@ -5665,6 +5720,17 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     /* A HUB 2.0.0 VT3 V2: FF00:000E/0001 are firmware-update only. */
     if (info->vid == 0x24AEu && (info->pid == 0x1462u || info->pid == 0x4662u) &&
         (info->usage_page != 0xFF00u || info->usage != 0x0002u)) return 0;
+    /* HyperX Cloud Flight: only the 20-byte vendor status collection (Usage 0x0303) may
+     * claim this row. The 2-byte FFC0:0001 power/mute node and the 64-byte FF00:0001
+     * lighting/config node must never receive the short 0x21 status frame. */
+    if (e->variant == VAR_HX_FLIGHT &&
+        (info->is_bluetooth || info->is_system_exclusive || info->usage_page < 0xFF00u ||
+         info->usage != 0x0303u || info->input_len != 20u || info->output_len != 20u)) return 0;
+    /* Semico AA55 dongles are shared across brands (1A2C:7FFF/8FFF): only the 64/65-byte
+     * vendor collection carries the status exchange, never a sibling keyboard/mouse node. */
+    if (e->variant == VAR_KB_SEMICO_AA55 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 0u ||
+         info->input_len < 64u || info->output_len < 64u)) return 0;
     if (e->variant == VAR_ATK_PHANTOM_8K) return is_atk_phantom_8k_interface(info);
     if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
     /* Barracuda X RACE bridge: only the 64B vendor collection of the 0552 dongle (never the
@@ -6398,7 +6464,7 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
     int send_90 = (flen == 90u) ? 1 : 0;
     uint8_t used_tx = tx_list[0];
 
-    static const DWORD wait_ms[4] = {20u, 45u, 85u, 140u};
+    static const DWORD wait_ms[4] = {30u, 60u, 120u, 200u};
     for (int ti = 0; ti < tx_cnt && !ok; ++ti) {
         uint8_t tx_id = tx_list[ti];
         for (int round = 0; round < 2 && !ok; ++round) {
@@ -6414,7 +6480,7 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
                 Sleep(wait_ms[attempt]);
                 if (octans_hid_get_feature(&dev, 0x00u, resp, flen) < 0) continue;
                 uint8_t st = 0, val = 0;
-                if (!octans_proto_parse_razer90(resp, flen, 0x80u, &st, &val)) continue;
+                if (!octans_proto_parse_razer90_tx(resp, flen, 0x80u, tx_id, &st, &val)) continue;
                 if (st == 0x05u) {
                     not_supported = 1;
                     break; /* Not supported on this tx_id */
@@ -6422,10 +6488,10 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
                 /* Busy/failed replies are retries, never a fresh battery level: a busy frame
                  * can echo the last cached value while the mouse is already asleep. */
                 if (!octans_proto_razer_status_is_level(st)) {
-                    if (st == 0x04u) {
-                        got_no_resp = 1;
-                        break;
-                    }
+                    /* 0x04 = the receiver answered but the mouse is not on the link. Keep
+                     * walking the remaining waits before calling it asleep: the first read
+                     * is far below a 2.4G round trip, so a transient 0x04 is common. */
+                    if (st == 0x04u) got_no_resp = 1;
                     continue;
                 }
                 out->battery_percent = (int8_t)octans_clamp_percent(octans_round_div((uint32_t)val * 100u, 255u));
@@ -6450,15 +6516,21 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
         octans_proto_build_razer90(used_tx, 0x84u, req);
         const uint8_t *send_ptr = send_90 ? (req + 1) : req;
         size_t send_len = send_90 ? 90u : 91u;
+        /* A cabled mouse is charging by definition, even when the firmware reports 0. */
+        int charging = (e->flags & PROTO_F_WIRED) ? 1 : 0;
         if (octans_hid_set_feature(&dev, send_ptr, send_len) == 0) {
-            Sleep(25);
+            Sleep(60);
             if (octans_hid_get_feature(&dev, 0x00u, resp, flen) >= 0) {
                 uint8_t st = 0, val = 0;
-                if (octans_proto_parse_razer90(resp, flen, 0x84u, &st, &val) &&
+                if (octans_proto_parse_razer90_tx(resp, flen, 0x84u, used_tx, &st, &val) &&
                     (st == 0x02u || st == 0x01u) && val != 0u) {
-                    out->power_state = OCTANS_PWR_CHARGING;
+                    charging = 1;
                 }
             }
+        }
+        if (charging) {
+            out->power_state = (out->battery_percent >= 100) ? OCTANS_PWR_FULL
+                                                            : OCTANS_PWR_CHARGING;
         }
     }
 
@@ -7968,7 +8040,10 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_HX_FLIGHT && dev.output_len >= 20u) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 20u;
             req[0] = 0x21u; req[1] = 0xFFu; req[2] = 0x05u;
-            ok = send_and_read_loop(&dev, 0, req, olen, 4, 200u, wrap_parse_family, (void *)e, out);
+            /* Interrupt OUT first: the dongle firmware answers WriteFile, while a
+             * control-pipe SET_REPORT that reports success may still be dropped. The
+             * 20-byte answer needs a longer window than a generic 4x200 ms loop. */
+            ok = hid_query_tx_ctx(&dev, 2, req, olen, 5, 700u, 15, wrap_parse_family, (void *)e, out);
         } else if (e->variant == VAR_HX_ALPHA_WIRELESS && dev.output_len >= 31) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 31u;
             req[0] = 0x21u; req[1] = 0xBBu; req[2] = 0x0Bu;
@@ -8130,14 +8205,24 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             int with_rid = (dev.output_len >= 65) ? 1 : 0;
             size_t rlen = with_rid ? 65u : 64u;
             octans_proto_build_semico_aa55(0x0Eu, with_rid, req, rlen);
-            if (octans_hid_write_output(&dev, req, rlen) == 0) {
-                for (int t = 0; t < 4; ++t) {
-                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 150);
-                    if (n > 0) {
-                        if (octans_proto_parse_semico_aa55(resp, (size_t)n, out)) {
-                            ok = 1;
-                            break;
-                        }
+            /* Interrupt OUT first (what the vendor web driver does) and one patient read
+             * window: with the keyboard also on its USB cable the receiver answers only
+             * after ~3 s, and a second write can restart that pending reply. */
+            if (hid_write_intr_or_out(&dev, req, rlen) == 0) {
+                for (int t = 0; t < 6 && !ok; ++t) {
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 600u);
+                    if (n <= 0) continue;
+                    if (octans_proto_parse_semico_aa55(resp, (size_t)n, out)) { ok = 1; break; }
+                    if (debug_log) dbg_hex("semico", resp, n);
+                }
+            }
+            if (!ok) {
+                Sleep(120u);
+                if (hid_write_intr_or_out(&dev, req, rlen) == 0) {
+                    for (int t = 0; t < 2 && !ok; ++t) {
+                        int n = octans_hid_read_input(&dev, resp, sizeof(resp), 400u);
+                        if (n <= 0) continue;
+                        if (octans_proto_parse_semico_aa55(resp, (size_t)n, out)) { ok = 1; break; }
                         if (debug_log) dbg_hex("semico", resp, n);
                     }
                 }
