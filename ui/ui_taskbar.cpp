@@ -502,7 +502,11 @@ static bool DrawWidget(const RECT &bounds, int cell_w, int cell_h, int gap, int 
 static bool IsMonitorCoveredByFullscreen(HWND bar, const RECT &monitor_rect) {
     HWND foreground = GetForegroundWindow();
     if (!foreground || foreground == GetShellWindow() || foreground == bar ||
-        foreground == g_widget.window || IsZoomed(foreground)) {
+        foreground == g_widget.window || !IsWindowVisible(foreground) || IsZoomed(foreground)) {
+        return false;
+    }
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(foreground, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
         return false;
     }
     wchar_t cls[32] = {};
@@ -520,11 +524,22 @@ static bool IsMonitorCoveredByFullscreen(HWND bar, const RECT &monitor_rect) {
 
 static bool IsWindowAbove(HWND top, HWND bottom) {
     HWND cur = GetWindow(bottom, GW_HWNDPREV);
-    for (int steps = 0; cur && steps < 64; ++steps) {
+    for (int steps = 0; cur && steps < 256; ++steps) {
         if (cur == top) return true;
         cur = GetWindow(cur, GW_HWNDPREV);
     }
     return false;
+}
+
+static HWND FindInsertAfterTaskbar(HWND bar, HWND self) {
+    HWND cur = GetWindow(bar, GW_HWNDPREV);
+    for (int steps = 0; cur && steps < 256; ++steps) {
+        if (cur != self && cur != g_widget.tip_window && GetWindow(cur, GW_OWNER) != self) {
+            return (GetWindowLongPtrW(cur, GWL_EXSTYLE) & WS_EX_TOPMOST) ? cur : HWND_TOPMOST;
+        }
+        cur = GetWindow(cur, GW_HWNDPREV);
+    }
+    return HWND_TOPMOST;
 }
 
 static void SetWidgetOwner(HWND owner_bar) {
@@ -543,15 +558,24 @@ static void EnsureAboveTaskbar(HWND bar) {
      * atomically above the taskbar on every frame when the taskbar is clicked (zero flicker). */
     SetWidgetOwner(bar);
 
-    if (IsWindowVisible(g_widget.window) && IsWindowAbove(g_widget.window, bar)) return;
+    bool visible = IsWindowVisible(g_widget.window) != FALSE;
+    bool above = IsWindowAbove(g_widget.window, bar);
+    if (visible && above) return;
 
-    HWND above_bar = GetWindow(bar, GW_HWNDPREV);
-    HWND insert_after = above_bar ? above_bar : HWND_TOPMOST;
-    if (above_bar && !(GetWindowLongPtrW(above_bar, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-        insert_after = HWND_TOPMOST;
-    }
     UINT flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-    SetWindowPos(g_widget.window, insert_after, 0, 0, 0, 0, flags);
+    if (above) {
+        /* Already positioned above the taskbar (e.g. hidden while a fullscreen/screenshot
+         * overlay was active): show in-place instead of passing insert_after == self,
+         * which Win32 silently ignores without applying SWP_SHOWWINDOW. */
+        SetWindowPos(g_widget.window, nullptr, 0, 0, 0, 0, flags | SWP_NOZORDER);
+    } else {
+        HWND insert_after = FindInsertAfterTaskbar(bar, g_widget.window);
+        SetWindowPos(g_widget.window, insert_after, 0, 0, 0, 0, flags);
+    }
+
+    if (!IsWindowVisible(g_widget.window) || !IsWindowAbove(g_widget.window, bar)) {
+        SetWindowPos(g_widget.window, HWND_TOPMOST, 0, 0, 0, 0, flags);
+    }
 }
 
 static void CALLBACK TaskbarWinEventProc(
