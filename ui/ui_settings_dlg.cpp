@@ -33,6 +33,7 @@ struct SettingsState {
     bool ready_for_dismiss = false;
     bool dropdown_open = false;
     int open_dropdown_hit = SET_HIT_NONE;
+    bool close_parent_chain = false;
     bool done = false;
     bool mouse_tracked = false;
     int focused_hit = SET_HIT_NONE;
@@ -724,7 +725,13 @@ static void ShowDisplayModeDropdown(SettingsState &s) {
     bool outside = false;
     int chosen = ShowSettingsDropdown(s, s.rc_display_mode, items, 3, &outside);
     if (chosen >= 0 && chosen <= 2) {
-        ActionSetDisplayMode(static_cast<BatteryDisplayMode>(chosen));
+        BatteryDisplayMode next_mode = static_cast<BatteryDisplayMode>(chosen);
+        ActionSetDisplayMode(next_mode);
+        if (cur != DISPLAY_MODE_TRAY_ONLY && next_mode == DISPLAY_MODE_TRAY_ONLY) {
+            s.close_parent_chain = true;
+            DismissSettings(s);
+            return;
+        }
         ResizeSettingsWindow(s);
     }
     if (outside && chosen < 0) {
@@ -1241,7 +1248,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void ShowSettingsDialog(HWND owner) {
+bool ShowSettingsDialog(HWND owner) {
     static const wchar_t *kClassName = L"OctansSettingsWnd";
     static bool registered = false;
     HINSTANCE hinst = GetModuleHandleW(nullptr);
@@ -1314,7 +1321,7 @@ void ShowSettingsDialog(HWND owner) {
         hinst,
         &s
     );
-    if (!hwnd) return;
+    if (!hwnd) return false;
     s.hwnd = hwnd;
     DisableWindowIme(hwnd);
 
@@ -1367,10 +1374,11 @@ void ShowSettingsDialog(HWND owner) {
 
     if (saw_wm_quit) {
         PostQuitMessage(static_cast<int>(quit_wp));
-    } else if (owner && IsWindow(owner) && IsWindowVisible(owner)) {
+    } else if (!s.close_parent_chain && owner && IsWindow(owner) && IsWindowVisible(owner)) {
         SetForegroundWindow(owner);
         SetActiveWindow(owner);
     }
+    return s.close_parent_chain;
 }
 
 } /* namespace octans_ui */

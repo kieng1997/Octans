@@ -1656,11 +1656,18 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         StartMenuAnim(*m);
                         break;
                     }
-                    case HIT_SETTINGS:
+                    case HIT_SETTINGS: {
                         m->child_modal_open = true;
-                        ShowSettingsDialog(hwnd);
+                        bool close_all = ShowSettingsDialog(hwnd);
                         m->submodal_closed_ms = GetTickCount64();
                         m->child_modal_open = false;
+                        if (close_all) {
+                            DismissMenu(*m, true);
+                            if (PanelIsVisible()) {
+                                PanelHide();
+                            }
+                            break;
+                        }
                         if (!m->done) {
                             SetForegroundWindow(hwnd);
                             SetActiveWindow(hwnd);
@@ -1670,6 +1677,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                             }
                         }
                         break;
+                    }
                     case HIT_DEMO_DRAIN:
                         ActionRunDemoAction(1);
                         break;
