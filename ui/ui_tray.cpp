@@ -1,4 +1,5 @@
 #include "ui_tray.h"
+#include "ui_taskbar.h"
 #include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_glyphs.h"
@@ -909,7 +910,7 @@ static void UpsertTraySlot(
     int k_size  = static_cast<int>(roundf(ClampF(tray_scale, 0.0f, kMaxTrayScale) * 100.0f));
     int k_dark  = tb_dark ? 1 : 0;
 
-    bool icon_dirty = (!slot.active || !slot.hicon ||
+    bool icon_dirty = (!slot.hicon ||
                        slot.sig_kind != k_kind || slot.sig_pct != k_pct ||
                        slot.sig_pwr != k_pwr || slot.sig_low != k_low ||
                        slot.sig_style != k_style || slot.sig_size != k_size ||
@@ -1003,9 +1004,6 @@ static void UpsertTraySlot(
             slot.use_guid = used_guid;
             slot.uid = uid;
             slot.guid = guid;
-        } else {
-            if (new_icon) DestroyIcon(new_icon);
-            return;
         }
     }
 
@@ -1019,16 +1017,15 @@ static void UpsertTraySlot(
     if (new_icon) {
         if (slot.hicon) DestroyIcon(slot.hicon);
         slot.hicon = new_icon;
+        slot.sig_kind = k_kind;
+        slot.sig_pct = k_pct;
+        slot.sig_pwr = k_pwr;
+        slot.sig_low = k_low;
+        slot.sig_style = k_style;
+        slot.sig_size = k_size;
+        slot.sig_dark = k_dark;
+        slot.sig_px = icon_px;
     }
-
-    slot.sig_kind = k_kind;
-    slot.sig_pct = k_pct;
-    slot.sig_pwr = k_pwr;
-    slot.sig_low = k_low;
-    slot.sig_style = k_style;
-    slot.sig_size = k_size;
-    slot.sig_dark = k_dark;
-    slot.sig_px = icon_px;
     wcsncpy(slot.last_tip, nid.szTip, 127);
     slot.last_tip[127] = L'\0';
 }
@@ -1050,6 +1047,7 @@ bool TrayInit(HWND host_hwnd) {
 }
 
 void TrayShutdown() {
+    ShutdownTaskbarBattery();
     for (size_t i = 0; i < MAX_DEVICES; ++i) {
         RemoveTraySlot(g_tray.slots[i]);
     }
@@ -1128,11 +1126,13 @@ void TraySyncAll(
         }
         UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
         for (size_t s = 1; s < MAX_DEVICES; ++s) {
-            if (g_tray.slots[s].active) RemoveTraySlot(g_tray.slots[s]);
+            if (g_tray.slots[s].active || g_tray.slots[s].hicon) RemoveTraySlot(g_tray.slots[s]);
         }
+        SyncTaskbarBattery(nullptr, 0, tb_dark);
         return;
     }
 
+    TaskbarBatteryView taskbar_items[MAX_DEVICES];
     const UiState &st = GetState();
     for (size_t s = 0; s < matched_count; ++s) {
         const octans_device_view_t &dev = devices[matched[s]];
@@ -1141,10 +1141,12 @@ void TraySyncAll(
         TrayStyle dev_style = GetEffectiveDeviceStyle(st, dev.id);
         float dev_scale = GetEffectiveDeviceScale(st, dev.id);
         UpsertTraySlot(s, dev.id, &dev, tip, dev_style, dev_scale, icon_px, tb_dark);
+        taskbar_items[s] = { g_tray.slots[s].hicon, &dev };
     }
 
+    SyncTaskbarBattery(taskbar_items, matched_count, tb_dark);
     for (size_t s = matched_count; s < MAX_DEVICES; ++s) {
-        if (g_tray.slots[s].active) {
+        if (g_tray.slots[s].active || g_tray.slots[s].hicon) {
             RemoveTraySlot(g_tray.slots[s]);
         }
     }

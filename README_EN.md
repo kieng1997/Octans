@@ -69,8 +69,9 @@ Installer **2.41 MiB** (2,531,475 bytes) · App **538.5 KiB** · CLI **243.5 KiB
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
 > 2. Right-click any device card or tray icon to pin it to the taskbar, rename it inline, configure low-battery alerts, switch its **device icon** (Mouse / Keyboard / Headset / Earbuds / Gamepad / Stylus / Speaker), and customize style or size.
-> 3. Open **Settings** from the menu footer to configure launch at login, automatic update checks, and interface language (6 languages); open **About Octans → Check for Updates** anytime to verify and install updates with SHA-256 verification.
+> 3. In **Settings → Taskbar battery**, select a display to show pinned devices as battery pills in the taskbar's free space, using their existing icon styles. Tray icons remain available. For secondary displays, enable **Show my taskbar on all displays** in Windows. Devices pinned first take priority when space is limited.
 > 4. To report a device issue, connect the device and open **Octans 设备诊断 (Diagnostics)** from the Windows Start menu. You can also double-click `Octans-Diagnostics.cmd` in the install folder. When Notepad opens, press Ctrl+A, Ctrl+C, then Ctrl+V in the issue.
+> 5. Open **Settings** from the menu footer to configure launch at login, automatic update checks, and interface language (6 languages). Open **About Octans → Check for Updates** anytime to install updates with SHA-256 verification.
 
 ---
 

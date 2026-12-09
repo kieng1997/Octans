@@ -312,6 +312,7 @@ struct UiState {
     TrayStyle tray_style = TRAY_STYLE_OCTANS;
     UiLanguage language = UI_LANG_ZH_CN;
     float tray_scale = 0.0f;
+    wchar_t taskbar_display[CCHDEVICENAME] = {};
     bool has_custom_panel_pos = false;
     int custom_panel_x = 0;
     int custom_panel_y = 0;
@@ -424,6 +425,7 @@ void ActionSavePanelPosition(int x, int y);
 void ActionResetPanelPosition();
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
+void ActionSetTaskbarDisplay(const wchar_t *display);
 void ActionSetLanguage(UiLanguage lang);
 void ActionShowAboutDialog();
 void ActionRunDemoAction(int action_id);

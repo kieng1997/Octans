@@ -85,6 +85,7 @@ $LibSources = @(
     "ui_brand.cpp",
     "ui_glyphs.cpp",
     "ui_tray.cpp",
+    "ui_taskbar.cpp",
     "ui_rename_dlg.cpp",
     "ui_updater.cpp",
     "ui_about_dlg.cpp",
@@ -137,6 +138,7 @@ $SysLibs = @(
     "-luser32",
     "-lgdi32",
     "-lole32",
+    "-loleacc",
     "-ladvapi32",
     "-lwinmm",
     "-luuid"

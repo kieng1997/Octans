@@ -13,6 +13,7 @@ enum SettingsHit : int {
     SET_HIT_CLOSE,
     SET_HIT_AUTOSTART,
     SET_HIT_AUTO_UPDATE,
+    SET_HIT_TASKBAR_DISPLAY,
     SET_HIT_LANG_0,
     SET_HIT_LANG_1,
     SET_HIT_LANG_2,
@@ -31,6 +32,7 @@ struct SettingsState {
     bool ready_for_dismiss = false;
     bool done = false;
     bool mouse_tracked = false;
+    bool taskbar_focused = false;
     int hover_zone = SET_HIT_NONE;
 
     bool anim_active = false;
@@ -47,6 +49,7 @@ struct SettingsState {
     D2D1_RECT_F rc_gen_card = {};
     D2D1_RECT_F rc_autostart = {};
     D2D1_RECT_F rc_auto_update = {};
+    D2D1_RECT_F rc_taskbar_display = {};
     D2D1_RECT_F rc_lang_card = {};
     D2D1_RECT_F rc_lang[UI_LANG_COUNT] = {};
 
@@ -58,6 +61,7 @@ struct SettingsState {
     ComPtr<IDWriteTextFormat> fmt_sec;
     ComPtr<IDWriteTextFormat> fmt_item;
     ComPtr<IDWriteTextFormat> fmt_sub;
+    ComPtr<IDWriteTextFormat> fmt_hint;
     ComPtr<IDWriteTextFormat> fmt_pill;
 };
 
@@ -89,10 +93,12 @@ static void LayoutSettings(SettingsState &s) {
 
     float y = 66.0f;
     float row_h = 52.0f;
-    s.rc_gen_card    = MakeRect(card_l, y, card_r, y + row_h * 2.0f);
+    float taskbar_y = y + row_h * 2.0f;
+    s.rc_gen_card    = MakeRect(card_l, y, card_r, taskbar_y + 92.0f);
     s.rc_autostart   = MakeRect(card_l + 4.0f, y + 4.0f, card_r - 4.0f, y + row_h - 2.0f);
-    s.rc_auto_update = MakeRect(card_l + 4.0f, y + row_h + 2.0f, card_r - 4.0f, y + row_h * 2.0f - 4.0f);
-    y += row_h * 2.0f + 32.0f;
+    s.rc_auto_update = MakeRect(card_l + 4.0f, y + row_h + 2.0f, card_r - 4.0f, taskbar_y - 2.0f);
+    s.rc_taskbar_display = MakeRect(card_l + 4.0f, taskbar_y + 2.0f, card_r - 4.0f, taskbar_y + 48.0f);
+    y = s.rc_gen_card.bottom + 32.0f;
 
     /* 3 rows x 2 columns language selector grid inside its own rounded card */
     float cell_pad = 7.0f;
@@ -145,6 +151,9 @@ static bool EnsureSettingsResources(SettingsState &s) {
         mk(s.fmt_sec,   DWRITE_FONT_WEIGHT_REGULAR,   11.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
         mk(s.fmt_item,  DWRITE_FONT_WEIGHT_REGULAR,   12.6f, DWRITE_TEXT_ALIGNMENT_LEADING);
         mk(s.fmt_sub,   DWRITE_FONT_WEIGHT_REGULAR,   10.2f, DWRITE_TEXT_ALIGNMENT_LEADING);
+        CreateOctansTextFormat(s.dwrite.Get(), DWRITE_FONT_WEIGHT_REGULAR, 10.2f,
+                              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_FONT_STRETCH_NORMAL, false, s.fmt_hint);
+        if (s.fmt_hint) s.fmt_hint->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         mk(s.fmt_pill,  DWRITE_FONT_WEIGHT_REGULAR,   11.6f, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     if (!s.rt) {
@@ -165,6 +174,62 @@ static void RepaintSettings(SettingsState &s) {
     if (s.hwnd) {
         InvalidateRect(s.hwnd, nullptr, FALSE);
     }
+}
+
+static void FormatDisplayName(const wchar_t *device, wchar_t (&name)[64]) {
+    static constexpr wchar_t prefix[] = L"\\\\.\\DISPLAY";
+    constexpr size_t prefix_len = ARRAYSIZE(prefix) - 1;
+    const wchar_t *number = _wcsnicmp(device, prefix, prefix_len) == 0 ? device + prefix_len : device;
+    _snwprintf(name, ARRAYSIZE(name) - 1, Tr(STR_TASKBAR_DISPLAY_FMT), number);
+    name[ARRAYSIZE(name) - 1] = L'\0';
+}
+
+static BOOL CALLBACK AppendTaskbarDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
+    MONITORINFOEXW info = {};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO *>(&info))) return TRUE;
+
+    wchar_t name[64] = {};
+    wchar_t label[100] = {};
+    FormatDisplayName(info.szDevice, name);
+    _snwprintf(label, ARRAYSIZE(label) - 1, L"%ls · %ld×%ld", name,
+               info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top);
+    HMENU menu = reinterpret_cast<HMENU>(data);
+    MENUITEMINFOW item = {};
+    item.cbSize = sizeof(item);
+    item.fMask = MIIM_ID | MIIM_STRING | MIIM_DATA | MIIM_STATE;
+    item.wID = static_cast<UINT>(GetMenuItemCount(menu) + 1);
+    item.dwItemData = reinterpret_cast<ULONG_PTR>(monitor);
+    item.dwTypeData = label;
+    item.fState = _wcsicmp(info.szDevice, GetState().taskbar_display) == 0 ? MFS_CHECKED : MFS_UNCHECKED;
+    InsertMenuItemW(menu, item.wID - 1, TRUE, &item);
+    return TRUE;
+}
+
+static void ShowTaskbarDisplayMenu(SettingsState &s) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING | (GetState().taskbar_display[0] ? MF_UNCHECKED : MF_CHECKED), 1, Tr(STR_TASKBAR_TRAY_ONLY));
+    EnumDisplayMonitors(nullptr, nullptr, AppendTaskbarDisplay, reinterpret_cast<LPARAM>(menu));
+    POINT anchor = { MulDiv(static_cast<int>(s.rc_taskbar_display.left), s.dpi, 96),
+                     MulDiv(static_cast<int>(s.rc_taskbar_display.bottom), s.dpi, 96) };
+    ClientToScreen(s.hwnd, &anchor);
+    UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.x, anchor.y, 0, s.hwnd, nullptr);
+    if (command == 1) {
+        ActionSetTaskbarDisplay(L"");
+    } else if (command != 0) {
+        MENUITEMINFOW item = {};
+        item.cbSize = sizeof(item);
+        item.fMask = MIIM_DATA;
+        MONITORINFOEXW info = {};
+        info.cbSize = sizeof(info);
+        if (GetMenuItemInfoW(menu, command, FALSE, &item) &&
+            GetMonitorInfoW(reinterpret_cast<HMONITOR>(item.dwItemData), reinterpret_cast<MONITORINFO *>(&info))) {
+            ActionSetTaskbarDisplay(info.szDevice);
+        }
+    }
+    DestroyMenu(menu);
+    RepaintSettings(s);
 }
 
 static void DrawSettingsSlidersGlyph(
@@ -316,10 +381,45 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             };
 
             draw_switch_row(s.rc_autostart, SET_HIT_AUTOSTART, Tr(STR_AUTOSTART), Tr(STR_AUTOSTART_DESC), s.auto_pos);
-            float mid_y = (s.rc_gen_card.top + s.rc_gen_card.bottom) * 0.5f;
+            float mid_y = (s.rc_autostart.bottom + s.rc_auto_update.top) * 0.5f;
             b->SetColor(div_col);
             rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, mid_y), MakePt(s.rc_gen_card.right - 12.0f, mid_y), b.Get(), 1.0f);
             draw_switch_row(s.rc_auto_update, SET_HIT_AUTO_UPDATE, Tr(STR_AUTO_UPDATE), Tr(STR_AUTO_UPDATE_DESC), s.upd_pos);
+
+            const D2D1_RECT_F &display_row = s.rc_taskbar_display;
+            float display_divider = (s.rc_auto_update.bottom + display_row.top) * 0.5f;
+            b->SetColor(div_col);
+            rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, display_divider), MakePt(s.rc_gen_card.right - 12.0f, display_divider), b.Get(), 1.0f);
+            if (s.hover_zone == SET_HIT_TASKBAR_DISPLAY) {
+                b->SetColor(row_hov);
+                rt->FillRoundedRectangle(MakeRoundedRect(display_row, 7.5f, 7.5f), b.Get());
+            }
+            if (s.taskbar_focused) {
+                b->SetColor(accent);
+                rt->DrawRoundedRectangle(MakeRoundedRect(display_row, 7.5f, 7.5f), b.Get(), 1.0f);
+            }
+            const wchar_t *display_title = Tr(STR_TASKBAR_BATTERY);
+            b->SetColor(pal.text_primary);
+            rt->DrawText(display_title, static_cast<UINT32>(wcslen(display_title)), s.fmt_item.Get(),
+                         MakeRect(display_row.left + 10.0f, display_row.top + 6.0f, display_row.right - 28.0f, display_row.top + 25.0f), b.Get());
+            wchar_t monitor_name[64] = {};
+            const wchar_t *display_name = Tr(STR_TASKBAR_TRAY_ONLY);
+            if (st.taskbar_display[0]) {
+                FormatDisplayName(st.taskbar_display, monitor_name);
+                display_name = monitor_name;
+            }
+            b->SetColor(pal.text_muted);
+            rt->DrawText(display_name, static_cast<UINT32>(wcslen(display_name)), s.fmt_sub.Get(),
+                         MakeRect(display_row.left + 10.0f, display_row.top + 24.0f, display_row.right - 28.0f, display_row.bottom - 3.0f), b.Get());
+            float arrow_x = display_row.right - 18.0f;
+            float arrow_y = (display_row.top + display_row.bottom) * 0.5f;
+            rt->DrawLine(MakePt(arrow_x - 4.0f, arrow_y - 2.0f), MakePt(arrow_x, arrow_y + 2.0f), b.Get(), 1.2f, s.round_stroke.Get());
+            rt->DrawLine(MakePt(arrow_x, arrow_y + 2.0f), MakePt(arrow_x + 4.0f, arrow_y - 2.0f), b.Get(), 1.2f, s.round_stroke.Get());
+            const wchar_t *display_hint = Tr(STR_TASKBAR_MULTI_MONITOR_HINT);
+            if (s.fmt_hint) {
+                rt->DrawText(display_hint, static_cast<UINT32>(wcslen(display_hint)), s.fmt_hint.Get(),
+                             MakeRect(display_row.left + 10.0f, display_row.bottom, display_row.right - 10.0f, s.rc_gen_card.bottom - 4.0f), b.Get());
+            }
 
             /* Section 2: Interface Language Card */
             b->SetColor(pal.text_secondary);
@@ -412,6 +512,7 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
     if (PtInS(s.rc_close, dx, dy)) return SET_HIT_CLOSE;
     if (PtInS(s.rc_autostart, dx, dy)) return SET_HIT_AUTOSTART;
     if (PtInS(s.rc_auto_update, dx, dy)) return SET_HIT_AUTO_UPDATE;
+    if (PtInS(s.rc_taskbar_display, dx, dy)) return SET_HIT_TASKBAR_DISPLAY;
     for (int i = 0; i < UI_LANG_COUNT; ++i) {
         if (PtInS(s.rc_lang[i], dx, dy)) return SET_HIT_LANG_0 + i;
     }
@@ -515,6 +616,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ActionToggleAutoCheckUpdates();
                     s->upd_target = GetState().auto_check_updates ? 1.0f : 0.0f;
                     StartSettingsAnim(*s);
+                } else if (hz == SET_HIT_TASKBAR_DISPLAY) {
+                    ShowTaskbarDisplayMenu(*s);
                 } else if (hz >= SET_HIT_LANG_0 && hz < SET_HIT_LANG_0 + UI_LANG_COUNT) {
                     ActionSetLanguage(static_cast<UiLanguage>(hz - SET_HIT_LANG_0));
                     RepaintSettings(*s);
@@ -525,6 +628,15 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_KEYDOWN:
             if (s && wp == VK_ESCAPE) {
                 DismissSettings(*s);
+                return 0;
+            }
+            if (s && wp == VK_TAB) {
+                s->taskbar_focused = !s->taskbar_focused;
+                RepaintSettings(*s);
+                return 0;
+            }
+            if (s && s->taskbar_focused && (wp == VK_RETURN || wp == VK_SPACE)) {
+                ShowTaskbarDisplayMenu(*s);
                 return 0;
             }
             break;
@@ -677,6 +789,7 @@ void ShowSettingsDialog(HWND owner) {
     s.rt.Reset();
     s.round_stroke.Reset();
     s.fmt_pill.Reset();
+    s.fmt_hint.Reset();
     s.fmt_sub.Reset();
     s.fmt_item.Reset();
     s.fmt_sec.Reset();

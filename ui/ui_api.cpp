@@ -70,6 +70,7 @@ static void LoadUiConfig() {
     g_state.custom_panel_y = _wtoi(pos_w);
 
     g_state.auto_check_updates = (GetPrivateProfileIntW(L"UI", L"AutoCheckUpdates", 0, ini) != 0);
+    GetPrivateProfileStringW(L"UI", L"TaskbarDisplay", L"", g_state.taskbar_display, CCHDEVICENAME, ini);
     wchar_t lang_w[16] = {};
     GetPrivateProfileStringW(L"UI", L"Language", L"", lang_w, 16, ini);
     UiLanguage parsed_lang = UI_LANG_ZH_CN;
@@ -285,6 +286,7 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"PanelPosY", buf, ini);
 
     WritePrivateProfileStringW(L"UI", L"AutoCheckUpdates", g_state.auto_check_updates ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"UI", L"TaskbarDisplay", g_state.taskbar_display, ini);
     WritePrivateProfileStringW(L"UI", L"Language", GetLanguageCode(g_state.language), ini);
     _snwprintf(buf, 31, L"%llu", static_cast<unsigned long long>(g_state.last_update_check_sec));
     WritePrivateProfileStringW(L"UI", L"LastUpdateCheckSec", buf, ini);
@@ -1228,6 +1230,14 @@ void ActionToggleAutoCheckUpdates() {
     }
 }
 
+void ActionSetTaskbarDisplay(const wchar_t *display) {
+    if (wcscmp(g_state.taskbar_display, display) == 0) return;
+    wcsncpy(g_state.taskbar_display, display, CCHDEVICENAME - 1);
+    g_state.taskbar_display[CCHDEVICENAME - 1] = L'\0';
+    SaveUiConfig();
+    TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+}
+
 void ActionSetLanguage(UiLanguage lang) {
     if (static_cast<uint8_t>(lang) >= UI_LANG_COUNT) lang = UI_LANG_ZH_CN;
     if (g_state.language == lang) return;
@@ -1504,11 +1514,14 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 bool dark = DetectSystemDarkMode();
                 g_state.is_dark = dark;
                 PanelOnThemeChanged(dark);
-                TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+            } else if (wp != SPI_SETWORKAREA || !g_state.taskbar_display[0]) {
+                return 0;
             }
+            TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
             return 0;
         }
 
+        case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
             return 0;
