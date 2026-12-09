@@ -632,6 +632,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                         break;
                     }
                 } else if (!ok && !info->is_bluetooth && info->vid == 0x258Au &&
+                           (info->pid == 0x010Cu || pass == 1) &&
                            (g_protocols[p].flags & PROTO_F_WIRED) &&
                            g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
                            info->feature_len >= 519u && info->feature_len <= 520u) {

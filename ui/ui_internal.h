@@ -44,6 +44,7 @@ static constexpr UINT WM_APP_THEME_CHANGED         = WM_APP + 14;
 static constexpr UINT WM_APP_BG_UPDATE_DONE        = WM_APP + 15;
 static constexpr UINT WM_APP_TASKBAR_RIGHT_CLICK   = WM_APP + 16;
 static constexpr UINT WM_APP_TASKBAR_STATE_CHANGED = WM_APP + 17;
+static constexpr UINT WM_APP_TASKBAR_PROBE_DONE    = WM_APP + 18;
 
 enum BatteryDisplayMode : uint8_t {
     DISPLAY_MODE_TRAY_ONLY    = 0, /* System tray only (default) */

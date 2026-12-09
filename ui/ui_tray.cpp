@@ -1169,11 +1169,12 @@ void TraySyncAll(
             return;
         }
         UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
-        SyncTaskbarBattery(nullptr, 0, tb_dark);
+        if (IsTaskbarBatteryActive()) {
+            SyncTaskbarBattery(nullptr, 0, tb_dark);
+        }
         return;
     }
 
-    TaskbarBatteryView taskbar_items[MAX_DEVICES];
     wchar_t tips[MAX_DEVICES][128] = {};
     for (size_t s = 0; s < matched_count; ++s) {
         const octans_device_view_t &dev = devices[matched[s]];
@@ -1185,7 +1186,6 @@ void TraySyncAll(
         } else {
             EnsureTraySlotIcon(s, dev.id, &dev, dev_style, dev_scale, icon_px, tb_dark);
         }
-        taskbar_items[s] = { g_tray.slots[s].hicon, &dev, tips[s] };
     }
 
     for (size_t s = matched_count; s < MAX_DEVICES; ++s) {
@@ -1195,6 +1195,10 @@ void TraySyncAll(
     }
 
     if (want_taskbar) {
+        TaskbarBatteryView taskbar_items[MAX_DEVICES] = {};
+        for (size_t s = 0; s < matched_count; ++s) {
+            taskbar_items[s] = { g_tray.slots[s].hicon, &devices[matched[s]], tips[s] };
+        }
         bool tb_ok = SyncTaskbarBattery(taskbar_items, matched_count, tb_dark);
         if (!want_tray) {
             if (tb_ok) {
@@ -1212,7 +1216,7 @@ void TraySyncAll(
                 }
             }
         }
-    } else {
+    } else if (IsTaskbarBatteryActive()) {
         SyncTaskbarBattery(nullptr, 0, tb_dark);
     }
 }

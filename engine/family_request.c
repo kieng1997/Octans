@@ -5632,8 +5632,8 @@ int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info) {
  * wired models with ShowPower=0; sending 520B SetFeature(0x87) flashes RGB / resets power. */
 static int is_bytech_wired_no_power_010c(const octans_hid_info_t *info) {
     if (!info || info->is_bluetooth || info->vid != 0x258Au || info->pid != 0x010Cu) return 0;
-    return wstr_has_any_ascii(info->product, "leobog\0hi75\0hi8\0hi98\0aula\0f75\0f99\0") ||
-           wstr_has_any_ascii(info->manufacturer, "leobog\0aula\0");
+    return wstr_has_any_ascii(info->product, "leobog\0hi75\0hi8\0hi98\0f75\0f99\0") ||
+           wstr_contains_ascii_nocase(info->manufacturer, "leobog");
 }
 
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {

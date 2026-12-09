@@ -138,7 +138,6 @@ $SysLibs = @(
     "-luser32",
     "-lgdi32",
     "-lole32",
-    "-loleacc",
     "-ladvapi32",
     "-lwinmm",
     "-luuid"

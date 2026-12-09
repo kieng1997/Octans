@@ -72,7 +72,7 @@ $uiSources = @(
 )
 
 $backendLibs = @("-lhid", "-lsetupapi", "-lcfgmgr32", "-ladvapi32", "-lole32", "-luuid")
-$uiLibs      = @("-ld2d1", "-ldwrite", "-ldwmapi", "-lshell32", "-luser32", "-lgdi32", "-lole32", "-loleacc", "-ladvapi32", "-lwinmm", "-luuid")
+$uiLibs      = @("-ld2d1", "-ldwrite", "-ldwmapi", "-lshell32", "-luser32", "-lgdi32", "-lole32", "-ladvapi32", "-lwinmm", "-luuid")
 
 Write-Host "`n[1/7] Checking include/octans_ui_api.h C++ compatibility..."
 & clang++ -std=c++17 -fsyntax-only -Wall -Wextra -Werror -x c++ -Iinclude include\octans_ui_api.h
@@ -167,7 +167,7 @@ foreach ($bin in @("build\octans-cli.exe", "build\Octans.exe")) {
     Write-Host "  $bin imports:"
     $imports = & llvm-objdump -p $bin | Select-String "DLL Name:"
     $imports | ForEach-Object { Write-Host ("    " + $_.Line.Trim()) }
-    if ($imports -match "ws2_32|winhttp|wininet|libstdc\+\+|libgcc_s|tdh\.dll") {
+    if ($imports -match "ws2_32|winhttp|wininet|d3d11|dxgi|dcomp|libstdc\+\+|libgcc_s|tdh\.dll") {
         throw "Forbidden network, ETW, or C++ runtime DLL imported by $bin!"
     }
 }

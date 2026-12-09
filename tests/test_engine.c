@@ -9339,7 +9339,7 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
     ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
 
-    /* Preserve real MCHOSE BY wired keyboards and blank-descriptor 0x010C matches */
+    /* Preserve real MCHOSE BY wired keyboards (exact & blank-descriptor 0x010C) and RK M87 */
     memset(&info, 0, sizeof(info));
     info.vid = 0x258Au; info.pid = 0x010Cu;
     info.usage_page = 0xFF00u; info.usage = 0x0001u;
@@ -9349,6 +9349,18 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
 
     info.product[0] = L'\0';
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
+    info.pid = 0x01B9u;
+    wcscpy(info.manufacturer, L"AULA");
+    wcscpy(info.product, L"MCHOSE Keyboard");
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
+    info.pid = 0x01A2u; info.usage_page = 0xFF02u;
+    wcscpy(info.manufacturer, L"Royal Kludge");
+    wcscpy(info.product, L"RK M87");
     ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
     ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
 

@@ -21,8 +21,9 @@ static constexpr UINT_PTR TIMER_SCAN_SETTLE      = 2;
 static constexpr UINT_PTR TIMER_SCAN_DONE_FADE   = 3;
 static constexpr UINT_PTR TIMER_STARTUP_TRIM     = 4;
 static constexpr UINT_PTR TIMER_AUTO_UPDATE_BOOT = 5;
-static constexpr UINT_PTR TIMER_AUTO_UPDATE_POLL = 6;
-static constexpr UINT_PTR TIMER_SCAN_WATCHDOG    = 7;
+static constexpr UINT_PTR TIMER_AUTO_UPDATE_POLL  = 6;
+static constexpr UINT_PTR TIMER_SCAN_WATCHDOG     = 7;
+static constexpr UINT_PTR TIMER_TASKBAR_REFRESH   = 8;
 static constexpr uint64_t kAutoUpdateIntervalSec = 86400ULL;
 static octans_device_view_t g_deferred_devices[MAX_DEVICES] = {};
 static size_t g_deferred_count = 0;
@@ -1435,7 +1436,7 @@ void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id) 
 }
 
 void ActionTaskbarAvailabilityChanged() {
-    if (g_state.host_hwnd && g_state.display_mode == DISPLAY_MODE_TASKBAR_ONLY) {
+    if (g_state.host_hwnd && g_state.display_mode != DISPLAY_MODE_TRAY_ONLY) {
         PostMessageW(g_state.host_hwnd, WM_APP_TASKBAR_STATE_CHANGED, 0, 0);
     }
 }
@@ -1489,6 +1490,10 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (wp == TIMER_AUTO_UPDATE_POLL) {
                 MaybeStartBackgroundUpdateCheck();
+                return 0;
+            }
+            if (wp == TIMER_TASKBAR_REFRESH) {
+                OnTaskbarRefreshTimer();
                 return 0;
             }
             break;
@@ -1632,6 +1637,10 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_APP_TASKBAR_STATE_CHANGED:
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+            return 0;
+
+        case WM_APP_TASKBAR_PROBE_DONE:
+            OnTaskbarProbeDone();
             return 0;
 
         case WM_SETTINGCHANGE: {
@@ -1785,6 +1794,7 @@ extern "C" void octans_ui_shutdown(void) {
     if (st.host_hwnd) {
         KillTimer(st.host_hwnd, TIMER_AUTO_UPDATE_BOOT);
         KillTimer(st.host_hwnd, TIMER_AUTO_UPDATE_POLL);
+        KillTimer(st.host_hwnd, TIMER_TASKBAR_REFRESH);
     }
     if (g_bg_update_thread) {
         WaitForSingleObject(g_bg_update_thread, 200u);

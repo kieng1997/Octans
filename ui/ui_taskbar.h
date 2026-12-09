@@ -15,7 +15,10 @@ struct TaskbarBatteryView {
  * selected display (visible or temporarily hidden only by a fullscreen app). */
 bool SyncTaskbarBattery(const TaskbarBatteryView *items, size_t count, bool dark);
 bool IsTaskbarBatteryAvailable();
+bool IsTaskbarBatteryActive();
 bool TaskbarGetAnchorPoint(POINT *out_pt);
+void OnTaskbarRefreshTimer();
+void OnTaskbarProbeDone();
 void ShutdownTaskbarBattery();
 
 } /* namespace octans_ui */
