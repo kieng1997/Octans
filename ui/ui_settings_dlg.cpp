@@ -208,30 +208,6 @@ static void FormatDisplayName(const wchar_t *device, wchar_t (&name)[64]) {
     name[ARRAYSIZE(name) - 1] = L'\0';
 }
 
-static void ResizeSettingsWindow(SettingsState &s) {
-    if (!s.hwnd) return;
-    LayoutSettings(s);
-    float scale = static_cast<float>(s.dpi) / 96.0f;
-    int px_w = static_cast<int>(ceilf(s.logical_w * scale));
-    int px_h = static_cast<int>(ceilf(s.logical_h * scale));
-    int margin = static_cast<int>(ceilf(8.0f * scale));
-    RECT rc = {};
-    if (!GetWindowRect(s.hwnd, &rc)) return;
-    HMONITOR mon = MonitorFromWindow(s.hwnd, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi = {};
-    mi.cbSize = sizeof(mi);
-    int x = rc.left;
-    int y = rc.top;
-    if (mon && GetMonitorInfoW(mon, &mi)) {
-        if (y + px_h > mi.rcWork.bottom - margin) y = mi.rcWork.bottom - margin - px_h;
-        if (y < mi.rcWork.top + margin) y = mi.rcWork.top + margin;
-        if (x + px_w > mi.rcWork.right - margin) x = mi.rcWork.right - margin - px_w;
-        if (x < mi.rcWork.left + margin) x = mi.rcWork.left + margin;
-    }
-    SetWindowPos(s.hwnd, HWND_TOPMOST, x, y, px_w, px_h, SWP_NOACTIVATE);
-    RepaintSettings(s);
-}
-
 /* Unified Apple/Octans Direct2D custom dropdown popup (matches Settings & Popover Menu theme). */
 static constexpr int kMaxDropdownItems = 12;
 
@@ -726,13 +702,12 @@ static void ShowDisplayModeDropdown(SettingsState &s) {
     int chosen = ShowSettingsDropdown(s, s.rc_display_mode, items, 3, &outside);
     if (chosen >= 0 && chosen <= 2) {
         BatteryDisplayMode next_mode = static_cast<BatteryDisplayMode>(chosen);
-        ActionSetDisplayMode(next_mode);
-        if (cur != DISPLAY_MODE_TRAY_ONLY && next_mode == DISPLAY_MODE_TRAY_ONLY) {
+        if (next_mode != cur) {
+            ActionSetDisplayMode(next_mode);
             s.close_parent_chain = true;
             DismissSettings(s);
             return;
         }
-        ResizeSettingsWindow(s);
     }
     if (outside && chosen < 0) {
         DismissSettings(s);
@@ -755,7 +730,12 @@ static void ShowTaskbarMonitorDropdown(SettingsState &s) {
     bool outside = false;
     int chosen = ShowSettingsDropdown(s, s.rc_taskbar_monitor, items, ctx.count, &outside);
     if (chosen >= 0 && chosen < ctx.count && items[chosen].value[0]) {
-        ActionSetTaskbarDisplay(items[chosen].value);
+        if (_wcsicmp(items[chosen].value, GetState().taskbar_display) != 0) {
+            ActionSetTaskbarDisplay(items[chosen].value);
+            s.close_parent_chain = true;
+            DismissSettings(s);
+            return;
+        }
     }
     if (outside && chosen < 0) {
         DismissSettings(s);
