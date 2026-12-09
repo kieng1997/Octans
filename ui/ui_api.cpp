@@ -3,6 +3,7 @@
 #include "ui_theme.h"
 #include "ui_fonts.h"
 #include "ui_tray.h"
+#include "ui_taskbar.h"
 #include "ui_panel.h"
 #include "ui_menu.h"
 #include "ui_rename_dlg.h"
@@ -33,6 +34,38 @@ static bool g_bg_update_ok = false;
 static SRWLOCK g_bg_update_lock = SRWLOCK_INIT;
 static HANDLE g_bg_update_thread = nullptr;
 static volatile LONG g_bg_cancel = 0;
+
+struct PendingTaskbarMenu {
+    int x = 0;
+    int y = 0;
+    char device_id[64] = {};
+    bool valid = false;
+};
+static PendingTaskbarMenu g_pending_tb_menu;
+
+static constexpr BatteryDisplayMode ResolveDisplayModeConfig(int raw_mode, bool has_display) {
+    if (raw_mode == static_cast<int>(DISPLAY_MODE_TRAY_ONLY)) return DISPLAY_MODE_TRAY_ONLY;
+    if (raw_mode == static_cast<int>(DISPLAY_MODE_TASKBAR_ONLY)) return DISPLAY_MODE_TASKBAR_ONLY;
+    if (raw_mode == static_cast<int>(DISPLAY_MODE_BOTH)) return DISPLAY_MODE_BOTH;
+    return has_display ? DISPLAY_MODE_BOTH : DISPLAY_MODE_TRAY_ONLY;
+}
+
+static_assert(ResolveDisplayModeConfig(-1, false) == DISPLAY_MODE_TRAY_ONLY);
+static_assert(ResolveDisplayModeConfig(-1, true) == DISPLAY_MODE_BOTH);
+static_assert(ResolveDisplayModeConfig(0, true) == DISPLAY_MODE_TRAY_ONLY);
+static_assert(ResolveDisplayModeConfig(1, true) == DISPLAY_MODE_TASKBAR_ONLY);
+static_assert(ResolveDisplayModeConfig(2, false) == DISPLAY_MODE_BOTH);
+
+static void EnsureDefaultTaskbarDisplay(wchar_t (&display)[CCHDEVICENAME]) {
+    if (display[0]) return;
+    HMONITOR primary = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof(mi);
+    if (primary && GetMonitorInfoW(primary, reinterpret_cast<MONITORINFO *>(&mi)) && mi.szDevice[0]) {
+        wcsncpy(display, mi.szDevice, CCHDEVICENAME - 1);
+        display[CCHDEVICENAME - 1] = L'\0';
+    }
+}
 
 static void GetUiIniPath(wchar_t out_dir[MAX_PATH], wchar_t out_ini[MAX_PATH]) {
     wchar_t appdata[MAX_PATH] = {};
@@ -71,6 +104,11 @@ static void LoadUiConfig() {
 
     g_state.auto_check_updates = (GetPrivateProfileIntW(L"UI", L"AutoCheckUpdates", 0, ini) != 0);
     GetPrivateProfileStringW(L"UI", L"TaskbarDisplay", L"", g_state.taskbar_display, CCHDEVICENAME, ini);
+    int raw_disp_mode = static_cast<int>(GetPrivateProfileIntW(L"UI", L"DisplayMode", -1, ini));
+    g_state.display_mode = ResolveDisplayModeConfig(raw_disp_mode, g_state.taskbar_display[0] != L'\0');
+    if (g_state.display_mode != DISPLAY_MODE_TRAY_ONLY && !g_state.taskbar_display[0]) {
+        EnsureDefaultTaskbarDisplay(g_state.taskbar_display);
+    }
     wchar_t lang_w[16] = {};
     GetPrivateProfileStringW(L"UI", L"Language", L"", lang_w, 16, ini);
     UiLanguage parsed_lang = UI_LANG_ZH_CN;
@@ -286,6 +324,8 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"PanelPosY", buf, ini);
 
     WritePrivateProfileStringW(L"UI", L"AutoCheckUpdates", g_state.auto_check_updates ? L"1" : L"0", ini);
+    _snwprintf(buf, 31, L"%d", static_cast<int>(g_state.display_mode));
+    WritePrivateProfileStringW(L"UI", L"DisplayMode", buf, ini);
     WritePrivateProfileStringW(L"UI", L"TaskbarDisplay", g_state.taskbar_display, ini);
     WritePrivateProfileStringW(L"UI", L"Language", GetLanguageCode(g_state.language), ini);
     _snwprintf(buf, 31, L"%llu", static_cast<unsigned long long>(g_state.last_update_check_sec));
@@ -1230,7 +1270,26 @@ void ActionToggleAutoCheckUpdates() {
     }
 }
 
+void ActionSetDisplayMode(BatteryDisplayMode mode) {
+    if (static_cast<uint8_t>(mode) > static_cast<uint8_t>(DISPLAY_MODE_BOTH)) {
+        mode = DISPLAY_MODE_TRAY_ONLY;
+    }
+    bool display_filled = false;
+    if (mode != DISPLAY_MODE_TRAY_ONLY && !g_state.taskbar_display[0]) {
+        EnsureDefaultTaskbarDisplay(g_state.taskbar_display);
+        display_filled = true;
+    }
+    if (g_state.display_mode == mode && !display_filled) return;
+    g_state.display_mode = mode;
+    SaveUiConfig();
+    TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+}
+
 void ActionSetTaskbarDisplay(const wchar_t *display) {
+    if (!display || !display[0]) {
+        ActionSetDisplayMode(DISPLAY_MODE_TRAY_ONLY);
+        return;
+    }
     if (wcscmp(g_state.taskbar_display, display) == 0) return;
     wcsncpy(g_state.taskbar_display, display, CCHDEVICENAME - 1);
     g_state.taskbar_display[CCHDEVICENAME - 1] = L'\0';
@@ -1289,6 +1348,8 @@ void ActionSetDemoHooks(const DemoMenuHooks *hooks) {
         g_state.initial_scan_done = true;
         g_state.tray_style = TRAY_STYLE_OCTANS;
         g_state.tray_scale = kDefaultTrayScale;
+        g_state.display_mode = DISPLAY_MODE_TRAY_ONLY;
+        g_state.taskbar_display[0] = L'\0';
         g_state.has_custom_panel_pos = false;
         g_state.pinned_count = 0;
         g_state.hidden_count = 0;
@@ -1321,6 +1382,11 @@ void ActionShowContextMenu(int screen_x, int screen_y, int clicked_device_index,
 static void ResolveDefaultAnchor(int *ax, int *ay) {
     if (*ax >= 0 && *ay >= 0) return;
     POINT pt = {};
+    if (g_state.display_mode == DISPLAY_MODE_TASKBAR_ONLY && TaskbarGetAnchorPoint(&pt)) {
+        *ax = pt.x;
+        *ay = pt.y;
+        return;
+    }
     TrayGetTaskbarAnchorPoint(&pt);
     *ax = pt.x;
     *ay = pt.y;
@@ -1333,6 +1399,44 @@ static void MaybeAutoRefreshEmptyPanelOnShow(bool was_visible) {
         !g_state.refresh_pending &&
         g_state.demo_hooks.on_action == nullptr) {
         TriggerRefresh(g_state.request_background_refresh);
+    }
+}
+
+void ActionTaskbarLeftClick(int anchor_x, int anchor_y) {
+    if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
+        SendMessageW(g_state.active_menu_hwnd, WM_CANCELMODE, 0, 0);
+        return;
+    }
+    if (g_state.modal_open) return;
+    uint64_t now = GetTickCount64();
+    if (!PanelIsVisible() && (now - g_state.last_inactive_hide_ms) < 260ULL) {
+        return;
+    }
+    bool was_vis = PanelIsVisible();
+    PanelShow(anchor_x, anchor_y, true);
+    MaybeAutoRefreshEmptyPanelOnShow(was_vis);
+}
+
+void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id) {
+    if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
+        SendMessageW(g_state.active_menu_hwnd, WM_CANCELMODE, 0, 0);
+    }
+    if (g_state.modal_open || !g_state.host_hwnd) return;
+    g_pending_tb_menu.x = screen_x;
+    g_pending_tb_menu.y = screen_y;
+    if (device_id && device_id[0]) {
+        strncpy(g_pending_tb_menu.device_id, device_id, sizeof(g_pending_tb_menu.device_id) - 1);
+        g_pending_tb_menu.device_id[sizeof(g_pending_tb_menu.device_id) - 1] = '\0';
+    } else {
+        g_pending_tb_menu.device_id[0] = '\0';
+    }
+    g_pending_tb_menu.valid = true;
+    PostMessageW(g_state.host_hwnd, WM_APP_TASKBAR_RIGHT_CLICK, 0, 0);
+}
+
+void ActionTaskbarAvailabilityChanged() {
+    if (g_state.host_hwnd && g_state.display_mode == DISPLAY_MODE_TASKBAR_ONLY) {
+        PostMessageW(g_state.host_hwnd, WM_APP_TASKBAR_STATE_CHANGED, 0, 0);
     }
 }
 
@@ -1509,12 +1613,33 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_APP_TASKBAR_RIGHT_CLICK: {
+            if (!g_pending_tb_menu.valid || g_state.modal_open) return 0;
+            PendingTaskbarMenu req = g_pending_tb_menu;
+            g_pending_tb_menu.valid = false;
+            int dev_idx = -1;
+            if (req.device_id[0]) {
+                for (size_t i = 0; i < g_state.device_count; ++i) {
+                    if (strcmp(g_state.devices[i].id, req.device_id) == 0) {
+                        dev_idx = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            ActionShowContextMenu(req.x, req.y, dev_idx, MENU_MODE_TRAY);
+            return 0;
+        }
+
+        case WM_APP_TASKBAR_STATE_CHANGED:
+            TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+            return 0;
+
         case WM_SETTINGCHANGE: {
             if (lp && wcscmp(reinterpret_cast<const wchar_t *>(lp), L"ImmersiveColorSet") == 0) {
                 bool dark = DetectSystemDarkMode();
                 g_state.is_dark = dark;
                 PanelOnThemeChanged(dark);
-            } else if (wp != SPI_SETWORKAREA || !g_state.taskbar_display[0]) {
+            } else if (wp != SPI_SETWORKAREA || g_state.display_mode == DISPLAY_MODE_TRAY_ONLY || !g_state.taskbar_display[0]) {
                 return 0;
             }
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
@@ -1566,6 +1691,8 @@ extern "C" int octans_ui_init_with_background_refresh(const octans_backend_ops_t
     st.tray_style = TRAY_STYLE_OCTANS;
     st.language = DetectSystemLanguage();
     st.tray_scale = kDefaultTrayScale;
+    st.display_mode = DISPLAY_MODE_TRAY_ONLY;
+    st.taskbar_display[0] = L'\0';
     st.has_custom_panel_pos = false;
     st.custom_panel_x = 0;
     st.custom_panel_y = 0;

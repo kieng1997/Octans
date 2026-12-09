@@ -887,6 +887,68 @@ static void RemoveTraySlot(TraySlot &slot) {
     slot.last_tip[0] = L'\0';
 }
 
+static void DetachTraySlotFromShell(size_t slot_index) {
+    if (!g_tray.host_hwnd || slot_index >= MAX_DEVICES) return;
+    TraySlot &slot = g_tray.slots[slot_index];
+    if (slot.active) {
+        DeleteTraySlotIdentities(g_tray.host_hwnd, slot_index);
+        slot.active = false;
+        slot.use_guid = false;
+        slot.last_tip[0] = L'\0';
+    }
+}
+
+static bool EnsureTraySlotIcon(
+    size_t slot_index,
+    const char *device_id,
+    const octans_device_view_t *dev,
+    TrayStyle style,
+    float tray_scale,
+    int icon_px,
+    bool tb_dark
+) {
+    if (slot_index >= MAX_DEVICES) return false;
+    TraySlot &slot = g_tray.slots[slot_index];
+
+    int k_kind  = dev ? static_cast<int>(dev->kind) : -1;
+    int k_pct   = dev ? static_cast<int>(dev->battery_percent) : -99;
+    int k_pwr   = dev ? static_cast<int>(dev->power_state) : -1;
+    int k_low   = dev ? static_cast<int>(dev->is_low_battery) : -1;
+    int k_style = static_cast<int>(style);
+    int k_size  = static_cast<int>(roundf(ClampF(tray_scale, 0.0f, kMaxTrayScale) * 100.0f));
+    int k_dark  = tb_dark ? 1 : 0;
+
+    bool icon_dirty = (!slot.hicon ||
+                       slot.sig_kind != k_kind || slot.sig_pct != k_pct ||
+                       slot.sig_pwr != k_pwr || slot.sig_low != k_low ||
+                       slot.sig_style != k_style || slot.sig_size != k_size ||
+                       slot.sig_dark != k_dark || slot.sig_px != icon_px);
+
+    if (device_id) {
+        strncpy(slot.device_id, device_id, sizeof(slot.device_id) - 1);
+        slot.device_id[sizeof(slot.device_id) - 1] = '\0';
+    } else {
+        slot.device_id[0] = '\0';
+    }
+
+    if (icon_dirty) {
+        HICON new_icon = RenderTrayIcon(dev, style, tray_scale, icon_px, tb_dark);
+        if (new_icon) {
+            if (slot.hicon) DestroyIcon(slot.hicon);
+            slot.hicon = new_icon;
+            slot.sig_kind = k_kind;
+            slot.sig_pct = k_pct;
+            slot.sig_pwr = k_pwr;
+            slot.sig_low = k_low;
+            slot.sig_style = k_style;
+            slot.sig_size = k_size;
+            slot.sig_dark = k_dark;
+            slot.sig_px = icon_px;
+        }
+    }
+    return icon_dirty;
+}
+
 static void UpsertTraySlot(
     size_t slot_index,
     const char *device_id,
@@ -902,34 +964,12 @@ static void UpsertTraySlot(
     UINT uid = kSlotUidBase + static_cast<UINT>(slot_index);
     GUID guid = MakeSlotGuid(static_cast<uint8_t>(slot_index));
 
-    int k_kind  = dev ? static_cast<int>(dev->kind) : -1;
-    int k_pct   = dev ? static_cast<int>(dev->battery_percent) : -99;
-    int k_pwr   = dev ? static_cast<int>(dev->power_state) : -1;
-    int k_low   = dev ? static_cast<int>(dev->is_low_battery) : -1;
-    int k_style = static_cast<int>(style);
-    int k_size  = static_cast<int>(roundf(ClampF(tray_scale, 0.0f, kMaxTrayScale) * 100.0f));
-    int k_dark  = tb_dark ? 1 : 0;
-
-    bool icon_dirty = (!slot.hicon ||
-                       slot.sig_kind != k_kind || slot.sig_pct != k_pct ||
-                       slot.sig_pwr != k_pwr || slot.sig_low != k_low ||
-                       slot.sig_style != k_style || slot.sig_size != k_size ||
-                       slot.sig_dark != k_dark || slot.sig_px != icon_px);
-    bool tip_dirty  = (!slot.active || wcscmp(slot.last_tip, tooltip) != 0);
+    bool icon_dirty = EnsureTraySlotIcon(slot_index, device_id, dev, style, tray_scale, icon_px, tb_dark);
+    const wchar_t *safe_tip = tooltip ? tooltip : L"Octans";
+    bool tip_dirty = (!slot.active || wcscmp(slot.last_tip, safe_tip) != 0);
 
     if (!icon_dirty && !tip_dirty) {
-        if (device_id) {
-            strncpy(slot.device_id, device_id, sizeof(slot.device_id) - 1);
-            slot.device_id[sizeof(slot.device_id) - 1] = '\0';
-        } else {
-            slot.device_id[0] = '\0';
-        }
         return;
-    }
-
-    HICON new_icon = nullptr;
-    if (icon_dirty) {
-        new_icon = RenderTrayIcon(dev, style, tray_scale, icon_px, tb_dark);
     }
 
     NOTIFYICONDATAW nid = {};
@@ -939,9 +979,9 @@ static void UpsertTraySlot(
     nid.uFlags = NIF_TIP | NIF_SHOWTIP;
     if (icon_dirty || !slot.active) {
         nid.uFlags |= NIF_ICON;
-        nid.hIcon = new_icon ? new_icon : (slot.hicon ? slot.hicon : LoadIconW(nullptr, IDI_APPLICATION));
+        nid.hIcon = slot.hicon ? slot.hicon : LoadIconW(nullptr, IDI_APPLICATION);
     }
-    wcsncpy(nid.szTip, tooltip ? tooltip : L"Octans", 127);
+    wcsncpy(nid.szTip, safe_tip, 127);
     nid.szTip[127] = L'\0';
 
     bool need_add = !slot.active;
@@ -955,7 +995,7 @@ static void UpsertTraySlot(
             slot.active = false;
             if (!(nid.uFlags & NIF_ICON)) {
                 nid.uFlags |= NIF_ICON;
-                nid.hIcon = new_icon ? new_icon : (slot.hicon ? slot.hicon : LoadIconW(nullptr, IDI_APPLICATION));
+                nid.hIcon = slot.hicon ? slot.hicon : LoadIconW(nullptr, IDI_APPLICATION);
             }
         }
     }
@@ -1007,25 +1047,6 @@ static void UpsertTraySlot(
         }
     }
 
-    if (device_id) {
-        strncpy(slot.device_id, device_id, sizeof(slot.device_id) - 1);
-        slot.device_id[sizeof(slot.device_id) - 1] = '\0';
-    } else {
-        slot.device_id[0] = '\0';
-    }
-
-    if (new_icon) {
-        if (slot.hicon) DestroyIcon(slot.hicon);
-        slot.hicon = new_icon;
-        slot.sig_kind = k_kind;
-        slot.sig_pct = k_pct;
-        slot.sig_pwr = k_pwr;
-        slot.sig_low = k_low;
-        slot.sig_style = k_style;
-        slot.sig_size = k_size;
-        slot.sig_dark = k_dark;
-        slot.sig_px = icon_px;
-    }
     wcsncpy(slot.last_tip, nid.szTip, 127);
     slot.last_tip[127] = L'\0';
 }
@@ -1037,10 +1058,15 @@ bool TrayInit(HWND host_hwnd) {
         DeleteTraySlotIdentities(host_hwnd, i);
     }
 
+    const UiState &st = GetState();
+    if (st.display_mode == DISPLAY_MODE_TASKBAR_ONLY && st.taskbar_display[0]) {
+        TraySyncAll(nullptr, 0, nullptr, 0, st.tray_style, st.tray_scale);
+        return true;
+    }
+
     UINT dpi = GetTaskbarDpi();
     int icon_px = GetTrayIconPx(dpi);
     bool tb_dark = DetectTaskbarDarkMode();
-    const UiState &st = GetState();
     /* Initialize Slot 0 immediately so our primary taskbar slot stays stable from launch! */
     UpsertTraySlot(0, nullptr, nullptr, L"Octans", st.tray_style, st.tray_scale, icon_px, tb_dark);
     return g_tray.slots[0].active;
@@ -1086,9 +1112,12 @@ void TraySyncAll(
         }
     }
 
+    const UiState &st = GetState();
+    const bool want_taskbar = (st.display_mode != DISPLAY_MODE_TRAY_ONLY && st.taskbar_display[0] != L'\0');
+    const bool want_tray = (st.display_mode != DISPLAY_MODE_TASKBAR_ONLY);
+
     if (matched_count == 0) {
-        /* Zero pinned devices -> ALWAYS show standalone transparent Octans Logo on Slot 0,
-         * with hover tooltip listing detected device names and battery percentages. */
+        /* Zero pinned devices -> build summary hover tooltip listing detected devices. */
         wchar_t tip[128] = {};
         if (count > 0) {
             size_t pos = 0;
@@ -1124,35 +1153,72 @@ void TraySyncAll(
             wcsncpy(tip, Tr(STR_TRAY_NO_DEV_TIP), 127);
             tip[127] = L'\0';
         }
-        UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
         for (size_t s = 1; s < MAX_DEVICES; ++s) {
             if (g_tray.slots[s].active || g_tray.slots[s].hicon) RemoveTraySlot(g_tray.slots[s]);
         }
+        if (st.display_mode == DISPLAY_MODE_TASKBAR_ONLY && want_taskbar) {
+            /* Taskbar-only with 0 pinned devices: show standalone Octans Logo capsule on taskbar
+             * and remove system tray icons (falling back to Tray Slot 0 if taskbar is unavailable). */
+            EnsureTraySlotIcon(0, nullptr, nullptr, style, tray_scale, icon_px, tb_dark);
+            TaskbarBatteryView logo_item = { g_tray.slots[0].hicon, nullptr, tip };
+            if (SyncTaskbarBattery(&logo_item, 1, tb_dark)) {
+                DetachTraySlotFromShell(0);
+            } else {
+                UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
+            }
+            return;
+        }
+        UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
         SyncTaskbarBattery(nullptr, 0, tb_dark);
         return;
     }
 
     TaskbarBatteryView taskbar_items[MAX_DEVICES];
-    const UiState &st = GetState();
+    wchar_t tips[MAX_DEVICES][128] = {};
     for (size_t s = 0; s < matched_count; ++s) {
         const octans_device_view_t &dev = devices[matched[s]];
-        wchar_t tip[128] = {};
-        BuildPinnedDeviceTooltip(tip, 128, dev);
+        BuildPinnedDeviceTooltip(tips[s], 128, dev);
         TrayStyle dev_style = GetEffectiveDeviceStyle(st, dev.id);
         float dev_scale = GetEffectiveDeviceScale(st, dev.id);
-        UpsertTraySlot(s, dev.id, &dev, tip, dev_style, dev_scale, icon_px, tb_dark);
-        taskbar_items[s] = { g_tray.slots[s].hicon, &dev };
+        if (want_tray) {
+            UpsertTraySlot(s, dev.id, &dev, tips[s], dev_style, dev_scale, icon_px, tb_dark);
+        } else {
+            EnsureTraySlotIcon(s, dev.id, &dev, dev_style, dev_scale, icon_px, tb_dark);
+        }
+        taskbar_items[s] = { g_tray.slots[s].hicon, &dev, tips[s] };
     }
 
-    SyncTaskbarBattery(taskbar_items, matched_count, tb_dark);
     for (size_t s = matched_count; s < MAX_DEVICES; ++s) {
         if (g_tray.slots[s].active || g_tray.slots[s].hicon) {
             RemoveTraySlot(g_tray.slots[s]);
         }
     }
+
+    if (want_taskbar) {
+        bool tb_ok = SyncTaskbarBattery(taskbar_items, matched_count, tb_dark);
+        if (!want_tray) {
+            if (tb_ok) {
+                for (size_t s = 0; s < matched_count; ++s) {
+                    DetachTraySlotFromShell(s);
+                }
+            } else {
+                /* Safety fallback: keep Slot 0 in system tray if target taskbar is unavailable. */
+                const octans_device_view_t &dev0 = devices[matched[0]];
+                TrayStyle dev_style0 = GetEffectiveDeviceStyle(st, dev0.id);
+                float dev_scale0 = GetEffectiveDeviceScale(st, dev0.id);
+                UpsertTraySlot(0, dev0.id, &dev0, tips[0], dev_style0, dev_scale0, icon_px, tb_dark);
+                for (size_t s = 1; s < matched_count; ++s) {
+                    DetachTraySlotFromShell(s);
+                }
+            }
+        }
+    } else {
+        SyncTaskbarBattery(nullptr, 0, tb_dark);
+    }
 }
 
 void TrayHandleTaskbarCreated() {
+    ShutdownTaskbarBattery();
     for (size_t i = 0; i < MAX_DEVICES; ++i) {
         DeleteTraySlotIdentities(g_tray.host_hwnd, i);
         g_tray.slots[i].active = false;
