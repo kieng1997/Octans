@@ -2744,7 +2744,8 @@ int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_
 /* ROYALAXE R87 (yc300) battery query (Issue #142): official iot_driver sendMsg with
  * checksumtype BIT7 writes ~(sum of payload bytes 0..6) & 0xFF into payload byte 7
  * before the report-ID byte is prepended, so the wire frame is
- * [00, 0x83, 0,0,0,0,0,0, 0x7C, 0...]. The reply payload t[0] echoes the command,
+ * [00, 0x83, 0,0,0,0,0,0, 0x7C, 0...]. The reply payload t[0] is the status byte
+ * (0 asleep / 1 online per the captured frames, not the command echo),
  * t[1]=percent, t[2]=status (0=uncharing, 1=charing, else full); after the report-ID
  * byte d[1]=percent, d[2]=charging flag. Online anchor d[3]==1 && d[4]==0 && d[5]==1;
  * asleep frame keeps the cached percent with d[0]==0 && d[3]==0 && d[5]==0. */
@@ -4323,7 +4324,7 @@ int octans_proto_parse_ganss_gs3075t(const uint8_t *buf, size_t len, octans_prot
  * (00 00 00 isLastPacket 00), body from offset 8: body[16]=mode, body[17]=percent, body[18]=charging.
  * Strict checks keep receiver echoes and 0F NACKs from being read as a level. */
 int octans_proto_parse_eweadn_s875(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
-    if (!buf || !out) return 0;
+    if (!buf || !out || len < 27u) return 0;
     size_t o = (buf[0] == 0x00u && len >= 28u && buf[1] == 0x55u) ? 1u : 0u;
     if (len < o + 27u) return 0;
     const uint8_t *d = buf + o;
@@ -7944,7 +7945,8 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     (e->variant == VAR_ATK_HOLTEK) ||
                     (e->variant == VAR_COMPX_B_FEATURE) ||
                     (e->variant == VAR_KB_KEYCHRON) || (e->variant == VAR_INDEP_ALIENWARE) ||
-                    (e->variant == VAR_INDEP_LENOVO_VOIP || e->variant == VAR_INDEP_CHERRY_MW5500);
+                    (e->variant == VAR_INDEP_LENOVO_VOIP || e->variant == VAR_INDEP_CHERRY_MW5500 ||
+                     e->variant == VAR_INDEP_MS4000);
     int need_write = (e->tx != TX_FEATURE);
     if (octans_hid_open(info->path, 1, need_read, &dev) < 0 || (need_write && !dev.can_write)) {
         octans_hid_close(&dev);
