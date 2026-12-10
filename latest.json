@@ -1,9 +1,9 @@
 {
-  "version": "2.1.4",
-  "notes": "Octans v2.1.4 更新：设置页新增自动 / 浅色 / 深色外观主题切换（丝滑动效、自动跟随系统深浅色与字体垂直居中修正）；修复发现新版胶囊时单设备面板变宽的问题；新增觅声（Misiom）白羊座 Pro / Aries Ultra / 阿尔法 Pro / 天蝎座无线耳机与高斯 Hello Ganss XS75T / XS98T 2.4G 键盘适配；修复罗技 M720 Triathlon 蓝牙重复显示为两张卡片，并修复 ATK A9 Pro / A9 Pro Max / U2 Pro / X1 电量识别与有线充电态显示。",
-  "sha256": "35C138B007581B9FC9974686A38726972557525F95022FBCC679151F39831FC3",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.4/Octans-Setup-v2.1.4.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.4/Octans-Setup-v2.1.4.exe",
+  "version": "2.1.5",
+  "notes": "Octans v2.1.5 更新：新增八位堂 Retro 108 键盘（2.4G / 有线）、微软蓝影 4000 鼠标、Fenglingdu A7S（英菲克 BYKC6239 接收器）适配；新增前行者 Smart875 与魔咖 Monka MK6075PRO 电量读取（社区 PR #145）；修复御斧 ROYALAXE R87 查询帧，改用官方驱动的 0x83 取反校验查询；修复索尼 INZONE H9 初代查询顺序与波特率回退逻辑。",
+  "sha256": "53C3E91D36786EF42FEE7F0ACF98BA956592AC44DF4B122E6845B09A5FEDDA19",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.5/Octans-Setup-v2.1.5.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.5/Octans-Setup-v2.1.5.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
