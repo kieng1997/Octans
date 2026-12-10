@@ -6903,6 +6903,97 @@ static void test_inphic_m9_24g(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(NULL, 8u, &chg));
 }
 
+static void test_inphic_bykc_24g(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x32C2u;
+    info.pid = 0x0027u;
+    info.usage_page = 0xFF0Fu;
+    info.usage = 0x0001u;
+    info.interface_num = 2;
+    info.input_len = 32u;
+    info.output_len = 16u;
+    info.feature_len = 0u;
+    wcscpy(info.manufacturer, L"OM6239");
+    wcscpy(info.product, L"2.4G Wireless Receiver");
+    ASSERT_EQ_INT((int)VAR_INDEP_INPHIC_BYKC, first_matching_variant_info(&info));
+
+    /* Sibling collections of the same dongle must never claim this row. */
+    info.usage_page = 0x0001u;
+    info.usage = 0x0006u;
+    info.input_len = 9u;
+    info.output_len = 2u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != (int)VAR_INDEP_INPHIC_BYKC);
+    info.usage_page = 0xFF0Fu;
+    info.usage = 0x0001u;
+    info.input_len = 32u;
+    info.output_len = 16u;
+    info.feature_len = 8u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.feature_len = 0u;
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_bluetooth = 0;
+    info.input_len = 16u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.input_len = 32u;
+
+    /* Builder: rid 0x0E + cmd 0x20, zero padding, no checksum. */
+    uint8_t req[16];
+    memset(req, 0xFFu, sizeof(req));
+    octans_proto_build_inphic_bykc_status(req);
+    ASSERT_EQ_INT(0x0E, req[0]);
+    ASSERT_EQ_INT(0x20, req[1]);
+    for (int i = 2; i < 16; ++i) ASSERT_EQ_INT(0, req[i]);
+
+    /* Verified frames: buf[8]&0x7F battery, bit7 charging; buf[9] bit7 online. */
+    uint8_t dis[32];
+    memset(dis, 0, sizeof(dis));
+    dis[0] = 0x0E; dis[1] = 0x20; dis[8] = 80; dis[9] = 0x80;
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_bykc(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(80, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.link_online);
+    ASSERT_EQ_INT(0, r.asleep);
+
+    memset(dis, 0, sizeof(dis));
+    dis[0] = 0x0E; dis[1] = 0x20; dis[8] = (uint8_t)(0x80u | 95u); dis[9] = 0x80;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_bykc(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    dis[8] = (uint8_t)(0x80u | 100u);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_bykc(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Offline reply keeps the cached percent as sleeping, never a live charge state. */
+    memset(dis, 0, sizeof(dis));
+    dis[0] = 0x0E; dis[1] = 0x20; dis[8] = 100; dis[9] = 0x0C;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_bykc(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(0, r.link_online);
+    ASSERT_EQ_INT(1, r.asleep);
+
+    /* Rejections: bad percent, short frame, wrong header/cmd, null args. */
+    dis[8] = 101;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_bykc(dis, sizeof(dis), &r));
+    dis[8] = 80; dis[9] = 0x80;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_bykc(dis, 9u, &r));
+    dis[0] = 0x0D;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_bykc(dis, sizeof(dis), &r));
+    dis[0] = 0x0E; dis[1] = 0x21;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_bykc(dis, sizeof(dis), &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_bykc(NULL, 32u, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_bykc(dis, sizeof(dis), NULL));
+}
+
 static void test_firstplayer_neo108(void) {
     octans_hid_info_t info;
     octans_proto_reading_t r;
@@ -10064,6 +10155,7 @@ int main(void) {
     test_razer_kitty_v3();
     test_firstplayer_neo108();
     test_inphic_m9_24g();
+    test_inphic_bykc_24g();
     test_rk_r87_pro_v2_glw();
     test_razer_sleep_debounce();
     test_duplicate_same_model_dongles_merge();

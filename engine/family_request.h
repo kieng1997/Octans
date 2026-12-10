@@ -226,6 +226,10 @@ int octans_proto_parse_hp_e1lv(const uint8_t *buf, size_t len, int link_offline,
  * Battery comes from the op=0x20 status reply: B5 20 04 <pct> 00 00 0F 00. */
 int octans_proto_parse_inphic_m9(const uint8_t *buf, size_t len, int link_offline, octans_proto_reading_t *out);
 int octans_proto_parse_inphic_m9_charge(const uint8_t *buf, size_t len, int *charging);
+/* INPHIC BYKC6239 dongle (32C2:0027, UP=FF0F/U=0001, rid 0x0E, 16B out / 32B in).
+ * Status reply to cmd 0x20: buf[8]&0x7F battery, buf[8]&0x80 charging, buf[9]&0x80 online. */
+void octans_proto_build_inphic_bykc_status(uint8_t out16[16]);
+int octans_proto_parse_inphic_bykc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_dareu_tg(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

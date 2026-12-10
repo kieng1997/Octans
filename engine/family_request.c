@@ -2475,6 +2475,32 @@ int octans_proto_parse_inphic_m9(const uint8_t *buf, size_t len, int link_offlin
     return 1;
 }
 
+void octans_proto_build_inphic_bykc_status(uint8_t out16[16]) {
+    memset(out16, 0, 16u);
+    out16[0] = 0x0Eu;
+    out16[1] = 0x20u;
+}
+
+int octans_proto_parse_inphic_bykc(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 10u || buf[0] != 0x0Eu || buf[1] != 0x20u) return 0;
+    uint8_t pct = (uint8_t)(buf[8] & 0x7Fu);
+    if (pct > 100u) return 0;
+    int online = (buf[9] & 0x80u) != 0;
+    int charging = (buf[8] & 0x80u) != 0;
+    out->link_online = online ? 1u : 0u;
+    out->asleep = online ? 0 : 1;
+    out->battery_percent = (int8_t)pct;
+    if (!online) {
+        out->power_state = OCTANS_PWR_SLEEPING;
+    } else if (charging) {
+        out->power_state = pct == 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING;
+    } else {
+        out->power_state = OCTANS_PWR_DISCHARGING;
+    }
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_inphic_m9_charge(const uint8_t *buf, size_t len, int *charging) {
     /* Register 0x58 returns addresses 0x58-0x5B, so 0x58 is buf[4].
      * Captured live: 0x0F while charging, 0xF0 on battery (the two values are
@@ -5835,6 +5861,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_INPHIC_M9 &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 8u ||
          info->output_len != 8u || info->feature_len != 0u)) return 0;
+    if (e->variant == VAR_INDEP_INPHIC_BYKC &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len < 32u ||
+         info->output_len < 16u || info->feature_len != 0u)) return 0;
     if (e->variant == VAR_INDEP_XIBERIA_K03S &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u ||
          _wcsicmp(info->product, L"XIBERIA K03S") != 0)) return 0;
@@ -6788,6 +6817,21 @@ static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
         }
     }
     return 1;
+}
+
+static int query_inphic_bykc(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t req[16];
+    uint8_t resp[64];
+    octans_proto_build_inphic_bykc_status(req);
+    octans_hid_drain(dev, 8);
+    if (octans_hid_write_output(dev, req, sizeof(req)) != 0 &&
+        octans_hid_write_output_intr_only(dev, req, sizeof(req)) != 0) return 0;
+    for (int i = 0; i < 4; ++i) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 150u);
+        if (n <= 0) break;
+        if (octans_proto_parse_inphic_bykc(resp, (size_t)n, out)) return 1;
+    }
+    return 0;
 }
 
 static int query_vgn_yjx(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
@@ -8967,6 +9011,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_INPHIC_M9 && dev.input_len == 8u &&
                    dev.output_len == 8u && dev.can_read) {
             ok = query_inphic_m9(&dev, out);
+        } else if (e->variant == VAR_INDEP_INPHIC_BYKC && dev.input_len >= 32u &&
+                   dev.output_len >= 16u && dev.can_read) {
+            ok = query_inphic_bykc(&dev, out);
         } else if ((e->variant == VAR_INDEP_HECATE_HEADSET || e->variant == VAR_INDEP_HECATE_TWS) &&
                    dev.output_len >= 64u && dev.input_len >= 64u && dev.can_read) {
             const int g5_max_receiver = info->vid == 0x35BBu && info->pid == 0xA00Bu;
