@@ -240,6 +240,7 @@ int octans_proto_parse_wob_zen65(const uint8_t *buf, size_t len, octans_proto_re
 int octans_proto_parse_rongyuan_f7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_royuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_royalaxe_r87(uint8_t out65[65]);
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]);
@@ -397,6 +398,16 @@ int octans_proto_parse_machenike_l7(const uint8_t *buf, size_t len, octans_proto
 void octans_proto_build_8bitdo_retro87(uint8_t cmd, uint8_t out64[64]);
 int octans_proto_parse_8bitdo_retro87(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_8bitdo_link(const uint8_t *buf, size_t len, int *linked);
+
+/* Retro 108 JP status on 008C:0001: output rid 52 payload 06, input rid B1 payload
+ * [06 ... bat] (byte 10). Official GetBattery checks only the 06 head, no CRC. */
+void octans_proto_build_8bitdo_retro108(uint8_t out33[33]);
+int octans_proto_parse_8bitdo_retro108(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* MS4000 nano receiver: feature 26 06 asks, input 21 answers with flags + percent.
+ * Only this one read-only query may ever be sent; unknown 26 xx commands are unsafe. */
+void octans_proto_build_ms4000(uint8_t out32[32]);
+int octans_proto_parse_ms4000(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 /* AW920H dongle: output 06 C0 0A, input 07 C0 0A 09, byte 13 = XOR of bytes 3..12. */
 void octans_proto_build_alienware_aw920h(uint8_t out62[62]);

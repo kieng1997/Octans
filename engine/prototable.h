@@ -253,7 +253,9 @@ typedef enum octans_proto_variant {
     VAR_INDEP_FANTECH_RAIGOR,
     VAR_INDEP_8BITDO_ULT2,
     VAR_KB_KEYCHRON_BEACON,
-    VAR_INDEP_INPHIC_BYKC
+    VAR_INDEP_INPHIC_BYKC,
+    VAR_INDEP_8BITDO_RETRO108,
+    VAR_INDEP_MS4000
 } octans_proto_variant_t;
 
 enum {
@@ -1287,8 +1289,8 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("FL-ESPORTS", "FL-ESPORTS Wireless Keyboard", 0x05AC, 0x024F, 0x0001, 0x0006, 0,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_RONGYUAN_FB,
      TX_FEATURE, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_NONE),
-    /* ROYALAXE R87 (yc300, dongle 25A7:2420): single-shot 0xFB on the system-exclusive keyboard
-     * collection, no 0xFD gate; fields differ from FL-ESPORTS (see parse_royuan_fb). */
+    /* ROYALAXE R87 (yc300, dongle 25A7:2420): single-shot 0x83 BIT7-checked query on the
+     * system-exclusive keyboard collection, no 0xFD gate; fields differ from FL-ESPORTS. */
     OCTANS_PROTO("ROYALAXE", "ROYALAXE R87", 0x25A7, 0x2420, 0x0001, 0x0006, 0,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_ROYUAN_FB,
      TX_FEATURE, 0x00, 65, 0x01, CURVE_NONE, PROTO_F_FORCE_NAME),
@@ -2742,6 +2744,23 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("8BitDo", "8BitDo Ultimate 2 Wireless", 0x2DC8, 0x310B, 0xFF7A, 0x0001, -1,
      OCTANS_DEV_GAMEPAD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_8BITDO_ULT2,
      TX_OUTPUT_INTR, 0x81, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* JP status on vendor collection 008C:0001 (MI_01): official WriteHidJP prepends
+     * rid 0x52 then payload 06, input rid 0xB1 payload [06 ... bat]; receiver PID
+     * 5201 enumerates as the wired JPUSB id but carries it too, so it stays a dongle. */
+    OCTANS_PROTO("8BitDo", "8BitDo Retro 108 Keyboard", 0x2DC8, 0x5201, 0x008C, 0x0001, 1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_8BITDO_RETRO108,
+     TX_OUTPUT_INTR, 0x52, 33, 0xB1, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    OCTANS_PROTO("8BitDo", "8BitDo Retro 108 Keyboard", 0x2DC8, 0x5209, 0x008C, 0x0001, 1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_8BITDO_RETRO108,
+     TX_OUTPUT_INTR, 0x52, 33, 0xB1, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    OCTANS_PROTO("8BitDo", "8BitDo Retro 108 Keyboard", 0x2DC8, 0x520A, 0x008C, 0x0001, 1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_8BITDO_RETRO108,
+     TX_OUTPUT_INTR, 0x52, 33, 0xB1, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_WIRED),
+    /* Feature 26 06 (32B) asks, input 21 flags bat ff 00 26 06 answers; only this
+     * one read-only query is ever sent (unknown 26 xx commands brick the link). */
+    OCTANS_PROTO("Microsoft", "Microsoft Wireless Mobile Mouse 4000", 0x045E, 0x07B2, 0x000C, 0x0001, 2,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_MS4000,
+     TX_FEATURE, 0x26, 32, 0x21, CURVE_NONE, PROTO_F_DRAIN_FIRST),
 };
 
 const size_t g_protocols_count = sizeof(g_protocols) / sizeof(g_protocols[0]);

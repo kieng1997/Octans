@@ -5841,8 +5841,8 @@ static void test_rongyuan_legacy_receiver(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_rongyuan_fb(status, sizeof(status), &r));
 }
 
-/* Issue #142: ROYALAXE R87 (yc300) dongle 25A7:2420, single-shot 0xFB on the system-exclusive
- * keyboard Feature collection; distinct field layout from FL-ESPORTS VAR_KB_RONGYUAN_FB. */
+/* Issue #142: ROYALAXE R87 (yc300) dongle 25A7:2420, single-shot 0x83 BIT7-checked query
+ * on the system-exclusive keyboard Feature collection; distinct from FL-ESPORTS F8. */
 static void test_royalaxe_r87(void) {
     octans_hid_info_t info;
     memset(&info, 0, sizeof(info));
@@ -5869,6 +5869,12 @@ static void test_royalaxe_r87(void) {
     fl.interface_num = 0; fl.feature_len = 65u;
     fl.is_system_exclusive = octans_hid_is_exclusive_usage(fl.usage_page, fl.usage);
     ASSERT_EQ_INT((int)VAR_KB_RONGYUAN_FB, first_matching_variant_info(&fl));
+
+    /* TX frame: [00, 0x83, 0...] with BIT7 tail ~(sum of payload[0..6]) at payload[7]. */
+    uint8_t req65[65];
+    const uint8_t want65[65] = {0x00, 0x83, 0, 0, 0, 0, 0, 0, 0x7Cu};
+    octans_proto_build_royalaxe_r87(req65);
+    ASSERT_EQ_INT(0, memcmp(req65, want65, sizeof(req65)));
 
     /* Parser: 65B frames carry a report-ID byte; usable payload is d=buf+1. */
     octans_proto_reading_t r;
@@ -7962,6 +7968,33 @@ static void test_exact_receiver_status_readers_batch2(void) {
     wcscpy(info.product, L"8BitDo Retro 18 Numpad");
     ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_8BITDO_RETRO87);
 
+    /* Retro 108 receiver enumerates as JPUSB PID 5201 but carries the 008C seed channel. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x2DC8u; info.pid = 0x5201u; info.usage_page = 0x008Cu; info.usage = 1u;
+    info.interface_num = 1; info.input_len = 33u; info.output_len = 33u;
+    wcscpy(info.product, L"8BitDo Retro Keyboard Receiver");
+    ASSERT_EQ_INT((int)VAR_INDEP_8BITDO_RETRO108, first_matching_variant_two_pass(&info));
+    info.interface_num = 2;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_8BITDO_RETRO108);
+    info.interface_num = 1; info.pid = 0x5209u;
+    ASSERT_EQ_INT((int)VAR_INDEP_8BITDO_RETRO108, first_matching_variant_two_pass(&info));
+    info.pid = 0x520Au;
+    ASSERT_EQ_INT((int)VAR_INDEP_8BITDO_RETRO108, first_matching_variant_two_pass(&info));
+    info.pid = 0x5201u; info.input_len = 64u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_8BITDO_RETRO108);
+
+    /* MS4000 nano receiver: only MI_02 with 32B input/feature may ever query. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x045Eu; info.pid = 0x07B2u; info.usage_page = 0x000Cu; info.usage = 1u;
+    info.interface_num = 2; info.input_len = 32u; info.feature_len = 32u;
+    ASSERT_EQ_INT((int)VAR_INDEP_MS4000, first_matching_variant_two_pass(&info));
+    info.interface_num = 1;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_MS4000);
+    info.interface_num = 2; info.input_len = 8u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_MS4000);
+    info.input_len = 32u; info.feature_len = 2u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_MS4000);
+
     memset(&info, 0, sizeof(info));
     info.vid = 0x413Cu; info.pid = 0xA515u; info.usage_page = 0xFF13u; info.usage = 1u;
     info.interface_num = 5; info.input_len = 62u; info.output_len = 62u;
@@ -8124,6 +8157,79 @@ static void test_exact_receiver_status_readers_batch2(void) {
     ASSERT_EQ_INT(0, linked);
     link[2] = 0x03u; link[3] = 0x09u;
     ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_link(link, sizeof(link), &linked));
+
+    /* ---- 4b. Retro 108 JP status: 52/06 asks, B1/06 answers, byte 11 (buf[11]) percent ---- */
+    octans_proto_build_8bitdo_retro108(req);
+    ASSERT_EQ_INT(0x52, req[0]);
+    ASSERT_EQ_INT(0x06, req[1]);
+    ASSERT_EQ_INT(0x00, req[2]);
+    ASSERT_EQ_INT(0x00, req[32]);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0xB1u; rep[1] = 0x06u; rep[11] = 64u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_retro108(rep, 33, &r));
+    ASSERT_EQ_INT(64, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.link_online);
+    ASSERT_EQ_INT(1, r.valid);
+    rep[11] = 100u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_retro108(rep, 33, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    rep[11] = 30u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_retro108(rep, 33, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    rep[11] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_retro108(rep, 33, &r));
+    rep[11] = 64u; rep[1] = 0x05u; /* wrong command echo */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_retro108(rep, 33, &r));
+    rep[1] = 0x06u; rep[0] = 0xB2u; /* output report id, not an answer */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_retro108(rep, 33, &r));
+    rep[0] = 0xB1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_retro108(rep, 11, &r));
+
+    /* ---- 4c. MS4000: feature 26 06 asks, input 21 flags bat answers ---- */
+    octans_proto_build_ms4000(req);
+    ASSERT_EQ_INT(0x26, req[0]);
+    ASSERT_EQ_INT(0x06, req[1]);
+    ASSERT_EQ_INT(0x00, req[2]);
+    ASSERT_EQ_INT(0x00, req[31]);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x21u; rep[1] = 0x04u; rep[2] = 42u; rep[3] = 0xFFu; rep[5] = 0x26u; rep[6] = 0x06u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ms4000(rep, 32, &r));
+    ASSERT_EQ_INT(42, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.link_online);
+    ASSERT_EQ_INT(1, r.valid);
+    rep[1] = 0x00u; /* asleep/limited state still carries the echo */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ms4000(rep, 32, &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    rep[1] = 0x04u; rep[0] = 0x27u; /* ACK rid, not a battery answer */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_ms4000(rep, 32, &r));
+    rep[0] = 0x21u; rep[6] = 0x07u; /* wrong command echo */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_ms4000(rep, 32, &r));
+    rep[6] = 0x06u; rep[2] = 101u; /* out of range percent */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_ms4000(rep, 32, &r));
+    rep[2] = 42u; rep[1] = 0x01u; /* unknown flags */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_ms4000(rep, 32, &r));
+    rep[1] = 0x04u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_ms4000(rep, 16, &r));
 
     /* ---- 5. AW920H: XOR of bytes 3..12, critical-level override ---- */
     octans_proto_build_alienware_aw920h(req);

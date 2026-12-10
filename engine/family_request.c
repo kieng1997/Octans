@@ -2741,9 +2741,23 @@ int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_
     return 1;
 }
 
-/* ROYALAXE R87 (yc300) 0xFB reply (Issue #142): after the report-ID byte, d[1]=percent,
- * d[2]=charging flag. Online anchor d[3]==1 && d[4]==0 && d[5]==1; asleep frame keeps the
- * cached percent with d[0]==0 && d[3]==0 && d[5]==0. All-zero frames are rejected. */
+/* ROYALAXE R87 (yc300) battery query (Issue #142): official iot_driver sendMsg with
+ * checksumtype BIT7 writes ~(sum of payload bytes 0..6) & 0xFF into payload byte 7
+ * before the report-ID byte is prepended, so the wire frame is
+ * [00, 0x83, 0,0,0,0,0,0, 0x7C, 0...]. The reply payload t[0] echoes the command,
+ * t[1]=percent, t[2]=status (0=uncharing, 1=charing, else full); after the report-ID
+ * byte d[1]=percent, d[2]=charging flag. Online anchor d[3]==1 && d[4]==0 && d[5]==1;
+ * asleep frame keeps the cached percent with d[0]==0 && d[3]==0 && d[5]==0. */
+void octans_proto_build_royalaxe_r87(uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65);
+    out65[1] = 0x83u;
+    uint8_t sum = 0u;
+    for (size_t k = 0; k < 7u; ++k) sum = (uint8_t)(sum + out65[1u + k]);
+    out65[8] = (uint8_t)~sum;
+}
+
+/* Parse the 65B desktop-driver reply frame (the report-ID byte is included). */
 int octans_proto_parse_royuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 6u) return 0;
     const uint8_t *d = (len >= 65u) ? (buf + 1) : buf;
@@ -5013,6 +5027,47 @@ int octans_proto_parse_8bitdo_retro87(const uint8_t *buf, size_t len, octans_pro
     return 1;
 }
 
+void octans_proto_build_8bitdo_retro108(uint8_t out33[33]) {
+    if (!out33) return;
+    memset(out33, 0, 33);
+    out33[0] = 0x52u;
+    out33[1] = 0x06u;
+}
+
+int octans_proto_parse_8bitdo_retro108(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 33u || buf[0] != 0xB1u || buf[1] != 0x06u || buf[11] > 100u) return 0;
+    out->battery_percent = (int8_t)buf[11];
+    out->power_state = (out->conn == OCTANS_CONN_WIRED && buf[11] == 100u) ? OCTANS_PWR_FULL
+                     : (out->conn == OCTANS_CONN_WIRED && buf[11] < 100u) ? OCTANS_PWR_CHARGING
+                                                                          : OCTANS_PWR_DISCHARGING;
+    out->link_online = 1;
+    out->valid = 1;
+    return 1;
+}
+
+void octans_proto_build_ms4000(uint8_t out32[32]) {
+    if (!out32) return;
+    memset(out32, 0, 32);
+    out32[0] = 0x26u;
+    out32[1] = 0x06u;
+}
+
+int octans_proto_parse_ms4000(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 32u || buf[0] != 0x21u || buf[2] > 100u ||
+        buf[5] != 0x26u || buf[6] != 0x06u) return 0;
+    if (buf[1] == 0x00u) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 1;
+    }
+    if (buf[1] != 0x04u) return 0;
+    out->battery_percent = (int8_t)buf[2];
+    out->power_state = OCTANS_PWR_DISCHARGING;
+    out->link_online = 1;
+    out->valid = 1;
+    return 1;
+}
+
 void octans_proto_build_alienware_aw920h(uint8_t out62[62]) {
     if (!out62) return;
     memset(out62, 0, 62);
@@ -5701,6 +5756,10 @@ int octans_proto_parse_indep(const uint8_t *buf,
         return octans_proto_parse_machenike_l7(buf, len, out);
     case VAR_INDEP_8BITDO_RETRO87:
         return octans_proto_parse_8bitdo_retro87(buf, len, out);
+    case VAR_INDEP_8BITDO_RETRO108:
+        return octans_proto_parse_8bitdo_retro108(buf, len, out);
+    case VAR_INDEP_MS4000:
+        return octans_proto_parse_ms4000(buf, len, out);
     case VAR_INDEP_ALIENWARE_AW920H:
         return octans_proto_parse_alienware_aw920h(buf, len, out);
     case VAR_INDEP_SPRIME_PM1:
@@ -5957,6 +6016,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
          info->output_len < 64u || info->feature_len != 0u ||
          (_wcsicmp(info->product, L"8BitDo Retro 87 Adapter X") != 0 &&
           _wcsicmp(info->product, L"8BitDo Retro 87 Keyboard X") != 0))) return 0;
+    if (e->variant == VAR_INDEP_8BITDO_RETRO108 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 1 ||
+         info->input_len != 33u || info->output_len != 33u || info->feature_len != 0u)) return 0;
+    if (e->variant == VAR_INDEP_MS4000 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 2 ||
+         info->input_len < 32u || info->feature_len < 32u)) return 0;
     if (e->variant == VAR_INDEP_ALIENWARE_AW920H &&
         (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 5 ||
          info->input_len != 62u || info->output_len != 62u)) return 0;
@@ -7053,6 +7118,39 @@ static int query_8bitdo_retro87(octans_hid_dev_t *dev, int dongle, octans_proto_
                             wrap_plain_parse, (void *)octans_proto_parse_8bitdo_retro87, out);
 }
 
+/* MS4000 nano receiver: sends only the read-only 26 06 feature query, ever;
+ * the mouse answers on the input channel with rid 0x21 (ACKs are rid 0x27). */
+static int query_ms4000(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t req[32], resp[128];
+    octans_proto_build_ms4000(req);
+    octans_hid_drain(dev, 8);
+    for (int burst = 0; burst < 6; ++burst) {
+        if (octans_hid_set_feature(dev, req, sizeof(req)) != 0) continue;
+        for (int i = 0; i < 3; ++i) {
+            int n = octans_hid_read_input(dev, resp, sizeof(resp), 50u);
+            if (n < 32) continue;
+            if (octans_proto_parse_ms4000(resp, (size_t)n, out)) return 1;
+        }
+    }
+    return 0;
+}
+
+/* Official JP GetBattery: send 06 once, read back; retry the pair on failure. */
+static int query_8bitdo_retro108(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t req[33], resp[128];
+    octans_proto_build_8bitdo_retro108(req);
+    octans_hid_drain(dev, 8);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (hid_write_intr_or_out(dev, req, sizeof(req)) != 0) continue;
+        for (int i = 0; i < 4; ++i) {
+            int n = octans_hid_read_input(dev, resp, sizeof(resp), 90u);
+            if (n < 33) continue;
+            if (octans_proto_parse_8bitdo_retro108(resp, (size_t)n, out)) return 1;
+        }
+    }
+    return 0;
+}
+
 /* Base stations answer 02 02 [len] [value]; status 01 means the command was refused. */
 static int astro_legacy_exchange(octans_hid_dev_t *dev, int no_report_id, uint8_t cmd,
                                  const uint8_t *payload, size_t plen,
@@ -7671,7 +7769,8 @@ static int run_rongyuan_fb_live(const proto_entry_t *e, const octans_hid_info_t 
     return ok;
 }
 
-/* ROYALAXE R87 (yc300): single-shot 0xFB on the zero-access Feature handle; no 0xFD gate. */
+/* ROYALAXE R87 (yc300): single-shot 0x83 BIT7-checked query on the zero-access
+ * Feature handle; no 0xFD gate. */
 static int run_royuan_fb_live(const proto_entry_t *e, const octans_hid_info_t *info,
                               octans_proto_reading_t *out) {
     if (!octans_proto_matches_iface(e, info)) return 0;
@@ -7679,8 +7778,8 @@ static int run_royuan_fb_live(const proto_entry_t *e, const octans_hid_info_t *i
     if (octans_hid_open(info->path, 0, 0, &dev) < 0) return 0;
     int ok = 0;
     if (dev.feature_len == 65u) {
-        uint8_t req[65] = {0};
-        req[1] = octans_dec8(OCTANS_ENC8(0xFBu, 154), 154u);
+        uint8_t req[65];
+        octans_proto_build_royalaxe_r87(req);
         ok = hid_query_feat_parse(&dev, req, sizeof(req), 0u, 3, 25u, 6,
                                   octans_proto_parse_royuan_fb, out);
     }
@@ -9604,6 +9703,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                                       octans_proto_parse_machenike_l7, out);
         } else if (e->variant == VAR_INDEP_8BITDO_RETRO87 && dev.output_len >= 64u && dev.can_read) {
             ok = query_8bitdo_retro87(&dev, out->conn == OCTANS_CONN_DONGLE_24G, out);
+        } else if (e->variant == VAR_INDEP_MS4000 && dev.feature_len >= 32u && dev.can_read) {
+            ok = query_ms4000(&dev, out);
+        } else if (e->variant == VAR_INDEP_8BITDO_RETRO108 && dev.output_len == 33u &&
+                   dev.input_len == 33u && dev.can_read) {
+            ok = query_8bitdo_retro108(&dev, out);
         } else if (e->variant == VAR_INDEP_ALIENWARE_AW920H && dev.output_len == 62u) {
             ok = query_alienware_aw920h(&dev, out);
         } else if (e->variant == VAR_INDEP_SPRIME_PM1 && dev.feature_len >= 32u) {
@@ -10188,6 +10292,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
          e->variant == VAR_INDEP_AJAZZ_NEARLINK || e->variant == VAR_INDEP_AKG_N9 ||
          e->variant == VAR_INDEP_ARBITER_AKITSU || e->variant == VAR_INDEP_HYPERX_HASTE_OG ||
          e->variant == VAR_INDEP_MACHENIKE_L7 || e->variant == VAR_INDEP_8BITDO_RETRO87 ||
+         e->variant == VAR_INDEP_8BITDO_RETRO108 || e->variant == VAR_INDEP_MS4000 ||
          e->variant == VAR_INDEP_ALIENWARE_AW920H || e->variant == VAR_INDEP_SPRIME_PM1 ||
          e->variant == VAR_INDEP_ASTRO_LEGACY || e->variant == VAR_INDEP_MSI_GM41 ||
          e->variant == VAR_INDEP_MCHOSE_BLK || e->variant == VAR_INDEP_AULA_A7PRO ||
