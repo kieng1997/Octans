@@ -9927,9 +9927,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             ok = query_vgn_yjx(&dev, out);
         } else if (e->variant == VAR_INDEP_EWEADN_FREQ && is_eweadn_x23se(info) &&
                    info->usage_page == 0xFF01u && info->usage == 0x0010u && info->interface_num == 2 &&
-                   info->input_len == 64u && info->output_len == 64u && info->feature_len == 0u &&
+                   (info->input_len == 64u || info->input_len == 65u) &&
+                   (info->output_len == 64u || info->output_len == 65u) && info->feature_len == 0u &&
                    !info->is_bluetooth) {
-            if (dev.input_len == 64u && dev.output_len == 64u && dev.can_read) {
+            if ((dev.input_len == 64u || dev.input_len == 65u) &&
+                (dev.output_len == 64u || dev.output_len == 65u) && dev.can_read) {
                 ok = query_eweadn_x23se(&dev, out);
             }
         } else if (e->variant == VAR_INDEP_EWEADN_FREQ &&
