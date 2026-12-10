@@ -123,6 +123,7 @@ typedef enum octans_proto_variant {
     VAR_KB_WOB_ZEN65,
     VAR_KB_RONGYUAN_F7,
     VAR_KB_RONGYUAN_FB,
+    VAR_KB_ROYUAN_FB,
     VAR_KB_LEOBOG_20B,
     VAR_KB_LEOBOG_BYTECH,
     VAR_KB_BYTECH_W8K,
@@ -1286,6 +1287,11 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("FL-ESPORTS", "FL-ESPORTS Wireless Keyboard", 0x05AC, 0x024F, 0x0001, 0x0006, 0,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_RONGYUAN_FB,
      TX_FEATURE, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_NONE),
+    /* ROYALAXE R87 (yc300, dongle 25A7:2420): single-shot 0xFB on the system-exclusive keyboard
+     * collection, no 0xFD gate; fields differ from FL-ESPORTS (see parse_royuan_fb). */
+    OCTANS_PROTO("ROYALAXE", "ROYALAXE R87", 0x25A7, 0x2420, 0x0001, 0x0006, 0,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_ROYUAN_FB,
+     TX_FEATURE, 0x00, 65, 0x01, CURVE_NONE, PROTO_F_FORCE_NAME),
     /* LEOBOG Bytech Wireless Keyboards (Hi87 Pro etc., hia.leobog.com — before generic VIA) */
     OCTANS_PROTO("LEOBOG", "LEOBOG Hi87 Pro", 0x258A, 0x02D7, 0xFF60, 0x0061, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_LEOBOG_BYTECH,

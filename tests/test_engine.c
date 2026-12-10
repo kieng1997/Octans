@@ -5841,6 +5841,82 @@ static void test_rongyuan_legacy_receiver(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_rongyuan_fb(status, sizeof(status), &r));
 }
 
+/* Issue #142: ROYALAXE R87 (yc300) dongle 25A7:2420, single-shot 0xFB on the system-exclusive
+ * keyboard Feature collection; distinct field layout from FL-ESPORTS VAR_KB_RONGYUAN_FB. */
+static void test_royalaxe_r87(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x25A7u; info.pid = 0x2420u;
+    info.usage_page = 0x0001u; info.usage = 0x0006u;
+    info.interface_num = 0; info.feature_len = 65u;
+    info.is_system_exclusive = octans_hid_is_exclusive_usage(info.usage_page, info.usage);
+    ASSERT_EQ_INT(1, info.is_system_exclusive);
+    wcscpy(info.product, L"2.4G Wireless Device");
+    ASSERT_EQ_INT((int)VAR_KB_ROYUAN_FB, first_matching_variant_info(&info));
+
+    /* Size / radio guards: wrong feature size or Bluetooth must not match. */
+    info.feature_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.feature_len = 65u; info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_bluetooth = 0;
+
+    /* FL-ESPORTS sibling still owns its own variant (05AC:024F). */
+    octans_hid_info_t fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.vid = 0x05ACu; fl.pid = 0x024Fu;
+    fl.usage_page = 0x0001u; fl.usage = 0x0006u;
+    fl.interface_num = 0; fl.feature_len = 65u;
+    fl.is_system_exclusive = octans_hid_is_exclusive_usage(fl.usage_page, fl.usage);
+    ASSERT_EQ_INT((int)VAR_KB_RONGYUAN_FB, first_matching_variant_info(&fl));
+
+    /* Parser: 65B frames carry a report-ID byte; usable payload is d=buf+1. */
+    octans_proto_reading_t r;
+    uint8_t on[65] = {0x00, 0x01, 0x5Au, 0x00, 0x01, 0x00, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_royuan_fb(on, sizeof(on), &r));
+    ASSERT_EQ_INT(90, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_TRUE(r.valid);
+
+    uint8_t chg[65] = {0x00, 0x01, 0x5Fu, 0x01, 0x01, 0x00, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_royuan_fb(chg, sizeof(chg), &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    uint8_t full[65] = {0x00, 0x01, 0x64, 0x01, 0x01, 0x00, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_royuan_fb(full, sizeof(full), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Asleep / link-lost frame keeps the cached percent. */
+    uint8_t slp[65] = {0x00, 0x00, 0x55, 0x00, 0x00, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_royuan_fb(slp, sizeof(slp), &r));
+    ASSERT_EQ_INT(85, r.battery_percent);
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+
+    /* Via keyboard dispatcher. */
+    uint8_t via[65] = {0x00, 0x01, 0x4B, 0x00, 0x01, 0x00, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keyboard(via, sizeof(via), VAR_KB_ROYUAN_FB, 0u, &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+
+    /* Rejections: all-zero, pct out of range, broken anchors. */
+    uint8_t zero[65] = {0};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_royuan_fb(zero, sizeof(zero), &r));
+    uint8_t bad[65] = {0x00, 0x01, 0x65, 0x00, 0x01, 0x00, 0x01};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_royuan_fb(bad, sizeof(bad), &r));
+    bad[2] = 50u; bad[3] = 0x00u; bad[6] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_royuan_fb(bad, sizeof(bad), &r));
+}
+
 static void test_vgn_f1_v2_se_poll_and_merge(void) {
     octans_hid_info_t info = {0};
     info.vid = 0x391Du;
@@ -10229,6 +10305,7 @@ int main(void) {
     test_v1232_fixes_and_adaptations();
     test_akko_v9_ultra();
     test_rongyuan_legacy_receiver();
+    test_royalaxe_r87();
     test_vgn_f1_v2_se_poll_and_merge();
     test_vgn_f1_v2_se_duplicate_display_labels();
     test_r98_generic_protocol_exclusion();

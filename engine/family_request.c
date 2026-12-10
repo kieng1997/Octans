@@ -1663,6 +1663,9 @@ int octans_proto_parse_keyboard(const uint8_t *buf,
     if (var == VAR_KB_RONGYUAN_FB) {
         return octans_proto_parse_rongyuan_fb(buf, len, out);
     }
+    if (var == VAR_KB_ROYUAN_FB) {
+        return octans_proto_parse_royuan_fb(buf, len, out);
+    }
 
     return 0;
 }
@@ -2736,6 +2739,33 @@ int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_
     out->power_state = OCTANS_PWR_UNKNOWN;
     out->valid = 1;
     return 1;
+}
+
+/* ROYALAXE R87 (yc300) 0xFB reply (Issue #142): after the report-ID byte, d[1]=percent,
+ * d[2]=charging flag. Online anchor d[3]==1 && d[4]==0 && d[5]==1; asleep frame keeps the
+ * cached percent with d[0]==0 && d[3]==0 && d[5]==0. All-zero frames are rejected. */
+int octans_proto_parse_royuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 6u) return 0;
+    const uint8_t *d = (len >= 65u) ? (buf + 1) : buf;
+    size_t n = (len >= 65u) ? (len - 1u) : len;
+    if (n < 6u) return 0;
+    if (d[1] < 1u || d[1] > 100u) return 0;
+    if (d[3] == 1u && d[4] == 0u && d[5] == 1u) {
+        out->battery_percent = (int8_t)d[1];
+        out->power_state = (d[2] != 0u)
+            ? (d[1] >= 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+            : OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
+    if (d[0] == 0u && d[3] == 0u && d[5] == 0u) {
+        out->battery_percent = (int8_t)d[1];
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        out->valid = 1;
+        return 1;
+    }
+    return 0;
 }
 
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
@@ -6071,6 +6101,11 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_KB_RONGYUAN_FB && (info->is_bluetooth || info->feature_len != 65u)) {
         return 0;
     }
+    if (e->variant == VAR_KB_ROYUAN_FB &&
+        (info->vid != 0x25A7u || info->pid != 0x2420u || info->is_bluetooth ||
+         info->feature_len != 65u)) {
+        return 0;
+    }
     if (e->variant == VAR_COMPX_A_OUTPUT) {
         if (info->is_bluetooth) return 0;
         if (info->output_len == 0u && info->feature_len == 17u) return 0;
@@ -7631,6 +7666,23 @@ static int run_rongyuan_fb_live(const proto_entry_t *e, const octans_hid_info_t 
             ok = hid_query_feat_parse(&dev, req, sizeof(req), 0u, 3, 25u, 5,
                                       octans_proto_parse_rongyuan_fb, out);
         }
+    }
+    octans_hid_close(&dev);
+    return ok;
+}
+
+/* ROYALAXE R87 (yc300): single-shot 0xFB on the zero-access Feature handle; no 0xFD gate. */
+static int run_royuan_fb_live(const proto_entry_t *e, const octans_hid_info_t *info,
+                              octans_proto_reading_t *out) {
+    if (!octans_proto_matches_iface(e, info)) return 0;
+    octans_hid_dev_t dev;
+    if (octans_hid_open(info->path, 0, 0, &dev) < 0) return 0;
+    int ok = 0;
+    if (dev.feature_len == 65u) {
+        uint8_t req[65] = {0};
+        req[1] = octans_dec8(OCTANS_ENC8(0xFBu, 154), 154u);
+        ok = hid_query_feat_parse(&dev, req, sizeof(req), 0u, 3, 25u, 6,
+                                  octans_proto_parse_royuan_fb, out);
     }
     octans_hid_close(&dev);
     return ok;
@@ -10160,6 +10212,8 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
         rc = run_eweadn_ydx_live(e, info, ifaces, iface_count, debug_log, out);
     } else if (e->variant == VAR_KB_RONGYUAN_FB) {
         rc = run_rongyuan_fb_live(e, info, out);
+    } else if (e->variant == VAR_KB_ROYUAN_FB) {
+        rc = run_royuan_fb_live(e, info, out);
     } else if (e->tx == TX_LISTEN || (e->flags & PROTO_F_PASSIVE_ONLY)) {
         rc = run_passive_listen_live(e, info, listen_ms, out);
     } else {
