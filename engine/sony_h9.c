@@ -92,16 +92,19 @@ static int query_port_baud(HANDLE port, DWORD baud, octans_proto_reading_t *out,
     int ok = 0;
     *out_responded = 0;
     /* The receiver answers immediately even with the headset powered off.
-       In that case skip the radio query and release the port without a timeout. */
+       In that case skip the radio query and release the port without a timeout.
+       Sequence follows the reference tray implementation: (0x21,1) link check, then
+       (0x41,2) status init, then (0x41,4) battery. The status init must precede the
+       battery query; receivers that skip it may never reply to (0x41,4) (Issue #127). */
     if (SetCommState(port, &dcb) && SetCommTimeouts(port, &timeouts) &&
-        PurgeComm(port, PURGE_RXCLEAR)) {
+        PurgeComm(port, PURGE_RXCLEAR | PURGE_TXCLEAR)) {
+        Sleep(250);
         int link = exchange(port, 0x21, 1, out);
         if (link >= 0) *out_responded = 1;
         if (link == 1) {
+            (void)exchange(port, 0x41, 2, out);
             ok = (exchange(port, 0x41, 4, out) == 1);
-            /* Some receivers need the status query before the battery reply. */
-            if (!ok && exchange(port, 0x41, 2, out) == 1)
-                ok = (exchange(port, 0x41, 4, out) == 1);
+            if (!ok) ok = (exchange(port, 0x41, 4, out) == 1);
         }
     }
     return ok;
@@ -110,11 +113,12 @@ static int query_port_baud(HANDLE port, DWORD baud, octans_proto_reading_t *out,
 static int query_port(const wchar_t *path, octans_proto_reading_t *out) {
     HANDLE port = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (port == INVALID_HANDLE_VALUE) return 0; /* INZONE Hub may own the port. */
-    /* Official INZONE Hub SerialPortWrapper.Open() configures 460800 baud; keep 115200 fallback
-     * only when 460800 did not receive a valid receiver response. */
+    /* Official INZONE Hub SerialPortWrapper.Open() configures 460800 baud, but several
+     * receiver firmwares only answer at 115200. Try 115200 first (treating a wrong-baud
+     * probe as harmless), then 460800 when 115200 got no valid response at all. */
     int responded = 0;
-    int ok = query_port_baud(port, 460800u, out, &responded);
-    if (!ok && !responded) ok = query_port_baud(port, CBR_115200, out, &responded);
+    int ok = query_port_baud(port, CBR_115200, out, &responded);
+    if (!ok && !responded) ok = query_port_baud(port, 460800u, out, &responded);
     CloseHandle(port);
     return ok;
 }
