@@ -957,14 +957,15 @@ static void UpsertTraySlot(
     TrayStyle style,
     float tray_scale,
     int icon_px,
-    bool tb_dark
+    bool tb_dark,
+    bool force_icon_push = false
 ) {
     if (!g_tray.host_hwnd || slot_index >= MAX_DEVICES) return;
     TraySlot &slot = g_tray.slots[slot_index];
     UINT uid = kSlotUidBase + static_cast<UINT>(slot_index);
     GUID guid = MakeSlotGuid(static_cast<uint8_t>(slot_index));
 
-    bool icon_dirty = EnsureTraySlotIcon(slot_index, device_id, dev, style, tray_scale, icon_px, tb_dark);
+    bool icon_dirty = EnsureTraySlotIcon(slot_index, device_id, dev, style, tray_scale, icon_px, tb_dark) || force_icon_push;
     const wchar_t *safe_tip = tooltip ? tooltip : L"Octans";
     bool tip_dirty = (!slot.active || wcscmp(slot.last_tip, safe_tip) != 0);
 
@@ -1159,12 +1160,12 @@ void TraySyncAll(
         if (st.display_mode == DISPLAY_MODE_TASKBAR_ONLY && want_taskbar) {
             /* Taskbar-only with 0 pinned devices: show standalone Octans Logo capsule on taskbar
              * and remove system tray icons (falling back to Tray Slot 0 if taskbar is unavailable). */
-            EnsureTraySlotIcon(0, nullptr, nullptr, style, tray_scale, icon_px, tb_dark);
+            bool logo_dirty = EnsureTraySlotIcon(0, nullptr, nullptr, style, tray_scale, icon_px, tb_dark);
             TaskbarBatteryView logo_item = { g_tray.slots[0].hicon, nullptr, tip };
             if (SyncTaskbarBattery(&logo_item, 1, tb_dark)) {
                 DetachTraySlotFromShell(0);
             } else {
-                UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
+                UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark, logo_dirty);
             }
             return;
         }
@@ -1176,6 +1177,7 @@ void TraySyncAll(
     }
 
     wchar_t tips[MAX_DEVICES][128] = {};
+    bool slot0_icon_dirty = false;
     for (size_t s = 0; s < matched_count; ++s) {
         const octans_device_view_t &dev = devices[matched[s]];
         BuildPinnedDeviceTooltip(tips[s], 128, dev);
@@ -1184,7 +1186,8 @@ void TraySyncAll(
         if (want_tray) {
             UpsertTraySlot(s, dev.id, &dev, tips[s], dev_style, dev_scale, icon_px, tb_dark);
         } else {
-            EnsureTraySlotIcon(s, dev.id, &dev, dev_style, dev_scale, icon_px, tb_dark);
+            bool dirty = EnsureTraySlotIcon(s, dev.id, &dev, dev_style, dev_scale, icon_px, tb_dark);
+            if (s == 0) slot0_icon_dirty = dirty;
         }
     }
 
@@ -1210,7 +1213,7 @@ void TraySyncAll(
                 const octans_device_view_t &dev0 = devices[matched[0]];
                 TrayStyle dev_style0 = GetEffectiveDeviceStyle(st, dev0.id);
                 float dev_scale0 = GetEffectiveDeviceScale(st, dev0.id);
-                UpsertTraySlot(0, dev0.id, &dev0, tips[0], dev_style0, dev_scale0, icon_px, tb_dark);
+                UpsertTraySlot(0, dev0.id, &dev0, tips[0], dev_style0, dev_scale0, icon_px, tb_dark, slot0_icon_dirty);
                 for (size_t s = 1; s < matched_count; ++s) {
                     DetachTraySlotFromShell(s);
                 }
