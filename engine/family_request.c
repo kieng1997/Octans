@@ -4566,8 +4566,8 @@ void octans_proto_build_eweadn_freq(int scheme_c, uint8_t out65[65]) {
         out65[1] = 0x55u;
         out65[2] = 0x30u;
         out65[3] = 0xA5u;
-        out65[4] = 0x2Eu;
         out65[5] = 0x2Eu;
+        out65[4] = octans_crc_sum_range(out65, 5u, 64u);
         return;
     }
     out65[1] = (scheme_c == 1) ? 0xF0u : 0x55u;
@@ -4609,7 +4609,21 @@ int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_
 }
 
 int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c, octans_proto_reading_t *out) {
-    if (!buf || !out || len != 64u || buf[0] != 0xF0u) return 0;
+    if (!buf || !out) return 0;
+    if (scheme_c == 2) {
+        /* #147 official DeviceDriver.exe: reply starts AA 30, charging at [8], level at [9];
+         * a leading 0x00 report-id byte shifts everything by one. */
+        const uint8_t *p = buf;
+        size_t n = len;
+        if (n == 65u && buf[0] == 0x00u && buf[1] == 0xAAu) { p = buf + 1; n = 64u; }
+        if (n < 11u || p[0] != 0xAAu || p[1] != 0x30u) return 0;
+        if (p[9] > 100u || p[8] > 2u) return 0;
+        out->battery_percent = (int8_t)p[9];
+        out->power_state = p[8] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
+    if (len != 64u || buf[0] != 0xF0u) return 0;
     /* Both revisions use report ID F0. The older revision also has an inner AA/F0 header. */
     size_t cmd = scheme_c ? 1u : 2u;
     if (buf[cmd] != 0x30u || (!scheme_c && buf[1] != 0xAAu && buf[1] != 0xF0u)) return 0;
@@ -7245,13 +7259,27 @@ static int parse_eweadn_x23se_reply(const uint8_t *buf, size_t len, void *ctx, o
 }
 
 static int query_eweadn_x23se(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t req[65];
+
+    /* #147 official DeviceDriver.exe: unnumbered AA 30 query (no F0 output report needed),
+     * resent up to 3 times with a 1000 ms read window each. */
+    int scheme_c = 2;
+    octans_proto_build_eweadn_freq(scheme_c, req);
+    const uint8_t *payload = (dev->output_len >= 65u) ? req : req + 1;
+    size_t send_len = (dev->output_len >= 65u) ? 65u : 64u;
+    if (send_len <= dev->output_len) {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (hid_query_tx_ctx(dev, 2, payload, send_len, 1, 1000u, 11,
+                                 parse_eweadn_x23se_reply, &scheme_c, out)) return 1;
+        }
+    }
+
     uint8_t rids[8];
     size_t rid_count = octans_hid_collect_output_rids(dev, rids, sizeof(rids));
     if (!memchr(rids, 0xF0, rid_count)) return 0;
 
     /* E HUB ships two X23 SE revisions under the same name. Try their distinct battery replies only. */
-    uint8_t req[65];
-    int scheme_c = 1;
+    scheme_c = 1;
     octans_proto_build_eweadn_freq(scheme_c, req);
     if (hid_query_tx_ctx(dev, 3, req + 1, 64u, 4, 200u, -64,
                          parse_eweadn_x23se_reply, &scheme_c, out)) return 1;

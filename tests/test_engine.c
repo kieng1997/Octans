@@ -3544,6 +3544,30 @@ static void test_v1213_valkyrie_eweadn_rapoo(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(fq_c_rid, sizeof(fq_c_rid), 1, &r));
     se_a[9] = 0xFFu;
     ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(se_a, sizeof(se_a), 0, &r));
+
+    /* #147 official DeviceDriver.exe reply: [AA 30 ... chg@8 level@9], optional leading RID 0x00. */
+    uint8_t se2_a[64] = {0xAAu, 0x30u, 0x01u, 0x0Bu, 0x2Eu, 0x2Eu, 0x00u, 0x00u, 0u, 73u, 0u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn_x23se(se2_a, sizeof(se2_a), 2, &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    uint8_t se2_b[65] = {0x00u, 0xAAu, 0x30u, 0x01u, 0x0Bu, 0x2Eu, 0x2Eu, 0x00u, 0x00u, 1u, 55u, 0u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn_x23se(se2_b, sizeof(se2_b), 2, &r));
+    ASSERT_EQ_INT(55, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    uint8_t se2_bad_lvl[64];
+    memcpy(se2_bad_lvl, se2_a, sizeof(se2_bad_lvl));
+    se2_bad_lvl[9] = 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(se2_bad_lvl, sizeof(se2_bad_lvl), 2, &r));
+    uint8_t se2_bad_chg[64];
+    memcpy(se2_bad_chg, se2_a, sizeof(se2_bad_chg));
+    se2_bad_chg[8] = 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(se2_bad_chg, sizeof(se2_bad_chg), 2, &r));
+    uint8_t se2_bad_cmd[64];
+    memcpy(se2_bad_cmd, se2_a, sizeof(se2_bad_cmd));
+    se2_bad_cmd[1] = 0x31u;
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(se2_bad_cmd, sizeof(se2_bad_cmd), 2, &r));
     octans_hid_info_t se = {.vid = 0xA8A5u, .pid = 0x2255u, .usage_page = 0xFF01u, .usage = 0x0010u};
     wcscpy(se.product, L"EWEADN X23SE");
     ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&se));
