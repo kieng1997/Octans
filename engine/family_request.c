@@ -1551,6 +1551,10 @@ int octans_proto_parse_keyboard(const uint8_t *buf,
         return octans_proto_parse_ganss_gs3075t(buf, len, out);
     }
 
+    if (var == VAR_KB_EWEADN_S875) {
+        return octans_proto_parse_eweadn_s875(buf, len, out);
+    }
+
     if (var == VAR_KB_CHERRY_EVISION && len >= 10u) {
         if (buf[0] != 0x04u || buf[3] != 0x1Au || buf[8] > 100u) return 0;
         if (buf[8] == 0u) {
@@ -4271,6 +4275,27 @@ int octans_proto_parse_ganss_gs3075t(const uint8_t *buf, size_t len, octans_prot
     return 1;
 }
 
+/* EWEADN Smart875 (Issue #143): AA 10 18 query, 55 10 18 reply. Header is 3 bytes plus 5 bytes
+ * (00 00 00 isLastPacket 00), body from offset 8: body[16]=mode, body[17]=percent, body[18]=charging.
+ * Strict checks keep receiver echoes and 0F NACKs from being read as a level. */
+int octans_proto_parse_eweadn_s875(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out) return 0;
+    size_t o = (buf[0] == 0x00u && len >= 28u && buf[1] == 0x55u) ? 1u : 0u;
+    if (len < o + 27u) return 0;
+    const uint8_t *d = buf + o;
+    if (d[0] != 0x55u || d[1] != 0x10u || d[2] != 0x18u) return 0;
+    if (d[3] != 0u || d[4] != 0u || d[5] != 0u || d[6] > 1u || d[7] != 0u) return 0;
+    const uint8_t *p = d + 8;
+    if (p[16] > 2u || p[17] > 100u) return 0;
+    if (p[17] == 0u && p[18] == 0u) return 0;
+    out->battery_percent = (int8_t)p[17];
+    out->power_state = (p[18] != 0u)
+        ? (p[17] >= 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+        : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_redsquare(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 10u) return 0;
     if (buf[0] != 0x07u || buf[1] != 0x05u || buf[2] != 0xA1u || buf[6] != 0x8Bu) return 0;
@@ -5967,6 +5992,15 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         return 0;
     }
     if (e->variant == VAR_KB_GANSS_GS3075T && !wstr_contains_ascii_nocase(info->product, "GS3075T")) return 0;
+    /* Smart875 shares 0C45:FEFE / 0C45:8006 with GANSS/AULA/LANGTU/Valkyrie; product name is the
+       only discriminator (MFR is empty). */
+    if (e->variant == VAR_KB_EWEADN_S875 &&
+        (info->vid != 0x0C45u || info->usage_page < 0xFF00u ||
+         !(wstr_contains_ascii_nocase(info->product, "SMART875") ||
+           wstr_contains_ascii_nocase(info->product, "SMART 875")) ||
+         info->is_bluetooth || info->is_system_exclusive ||
+         (info->pid == 0xFEFEu && (info->input_len < 32u || info->output_len < 32u)) ||
+         (info->pid == 0x8006u && info->output_len < 64u))) return 0;
     if (e->variant == VAR_KB_REDSQUARE && !wstr_contains_ascii_nocase(info->product, "RSQ")) return 0;
     /* Keychron K Pro BT beacon: only the non-exclusive Bluetooth consumer collection.
      * The wired consumer sibling (same VID:PID / usage, rid 0x04, usage cap 0x02A0) must
@@ -8368,6 +8402,13 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             size_t off = (olen >= 33u) ? 1u : 0u;
             req[off] = 0xAAu; req[off + 1u] = 0x10u; req[off + 2u] = 0x18u;
             ok = hid_query_out_parse(&dev, req, olen, 5, 180u, 27, octans_proto_parse_ganss_gs3075t, out);
+        } else if (e->variant == VAR_KB_EWEADN_S875 && dev.output_len >= 32u && dev.can_read) {
+            /* Same AA 10 18 query as GS3075T; sent for both 33B (2.4G) and 65B (wired). */
+            size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 33u;
+            memset(req, 0, olen);
+            size_t off = (olen >= 33u) ? 1u : 0u;
+            req[off] = 0xAAu; req[off + 1u] = 0x10u; req[off + 2u] = 0x18u;
+            ok = hid_query_out_parse(&dev, req, olen, 5, 180u, 27, octans_proto_parse_eweadn_s875, out);
         } else if (e->variant == VAR_KB_REDSQUARE && dev.output_len >= 32u && dev.can_read) {
             static const uint8_t rs_cmd[7] = { 0x07, 0x05, 0x01, 0x01, 0x0A, 0x07, 0x8B };
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 33u;

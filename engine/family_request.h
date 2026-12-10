@@ -320,6 +320,7 @@ int octans_proto_parse_delux_m618(const uint8_t *buf, size_t len, octans_proto_r
 void octans_proto_build_bycombo_g5ms(uint8_t cmd, uint8_t sub, uint8_t *out_buf, size_t len);
 int octans_proto_parse_bycombo_g5ms(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 int octans_proto_parse_ganss_gs3075t(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_eweadn_s875(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_redsquare(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_crociris_x7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_rog_pelta(const uint8_t *buf, size_t len, uint8_t command, octans_proto_reading_t *out);

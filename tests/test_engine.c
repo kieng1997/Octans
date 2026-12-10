@@ -10082,6 +10082,89 @@ static void test_monka_mk6075pro_24g(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(dis, sizeof(dis), 0, &r));
 }
 
+/* Issue #143: EWEADN Smart875 shares 0C45:FEFE (2.4G) / 0C45:8006 (wired) with GANSS/AULA/LANGTU/
+ * Valkyrie. Product-guarded variant: AA 10 18 query, 55 10 18 reply, body[17]=pct, body[18]=charging. */
+static void test_eweadn_smart875(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x0C45u; info.pid = 0xFEFEu; info.usage_page = 0xFF60u; info.usage = 0x0061u;
+    info.interface_num = 3;
+    info.input_len = 33u; info.output_len = 33u; info.feature_len = 0u;
+    wcscpy(info.product, L"SMART875");
+    ASSERT_EQ_INT((int)VAR_KB_EWEADN_S875, first_matching_variant_info(&info));
+
+    /* Spaced spelling also matches (firmware variants). */
+    wcscpy(info.product, L"Smart 875");
+    ASSERT_EQ_INT((int)VAR_KB_EWEADN_S875, first_matching_variant_info(&info));
+
+    /* Wired sibling: 0C45:8006 FF68:0061 65B. */
+    info.pid = 0x8006u; info.usage_page = 0xFF68u;
+    info.input_len = 65u; info.output_len = 65u;
+    wcscpy(info.product, L"SMART875");
+    ASSERT_EQ_INT((int)VAR_KB_EWEADN_S875, first_matching_variant_info(&info));
+
+    /* Zero-collision: shared-VID:PID siblings keep their own variants. */
+    info.pid = 0xFEFEu; info.usage_page = 0xFF60u;
+    info.input_len = 33u; info.output_len = 33u;
+    wcscpy(info.product, L"GANSS GS3075T Wireless");
+    ASSERT_EQ_INT((int)VAR_KB_GANSS_GS3075T, first_matching_variant_info(&info));
+    wcscpy(info.product, L"AULA F87 Pro V2");
+    ASSERT_EQ_INT((int)VAR_INDEP_AULA_KBD_AA, first_matching_variant_info(&info));
+    wcscpy(info.product, L"LANGTU F88");
+    ASSERT_EQ_INT((int)VAR_INDEP_LANGTU_20, first_matching_variant_info(&info));
+    wcscpy(info.product, L"Valkyrie VK75");
+    ASSERT_EQ_INT((int)VAR_INDEP_LANGTU_20, first_matching_variant_info(&info));
+
+    /* Parser: reply with report-ID prefix, discharging / charging / full.
+       Layout: [rid] 55 10 18 00 00 00 isLast 00 <body>; body[16]=mode, body[17]=pct, body[18]=charging. */
+    octans_proto_reading_t r;
+    uint8_t rep[33] = {0x00, 0x55, 0x10, 0x18, 0, 0, 0, 0};
+    rep[1 + 8 + 16] = 2u; rep[1 + 8 + 17] = 73u; rep[1 + 8 + 18] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn_s875(rep, sizeof(rep), &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t chg[33] = {0x00, 0x55, 0x10, 0x18, 0, 0, 0, 0};
+    chg[1 + 8 + 16] = 0u; chg[1 + 8 + 17] = 41u; chg[1 + 8 + 18] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn_s875(chg, sizeof(chg), &r));
+    ASSERT_EQ_INT(41, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    uint8_t full[33] = {0x00, 0x55, 0x10, 0x18, 0, 0, 0, 1};
+    full[1 + 8 + 16] = 2u; full[1 + 8 + 17] = 100u; full[1 + 8 + 18] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn_s875(full, sizeof(full), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Via keyboard dispatcher (no report-ID prefix in buffer). */
+    uint8_t via[33] = {0x55, 0x10, 0x18, 0, 0, 0, 1, 0};
+    via[8 + 16] = 1u; via[8 + 17] = 88u; via[8 + 18] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keyboard(via, sizeof(via), VAR_KB_EWEADN_S875, 0u, &r));
+    ASSERT_EQ_INT(88, r.battery_percent);
+
+    /* Rejections: pct>100, zero-level idle, nonzero d[3..5]/d[7], d[6]>1. */
+    uint8_t bad[33] = {0x00, 0x55, 0x10, 0x18, 0, 0, 0, 0};
+    bad[1 + 8 + 16] = 2u; bad[1 + 8 + 17] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_s875(bad, sizeof(bad), &r));
+    bad[1 + 8 + 17] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_s875(bad, sizeof(bad), &r));
+    bad[1 + 8 + 17] = 50u; bad[4] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_s875(bad, sizeof(bad), &r));
+    bad[4] = 0u; bad[8] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_s875(bad, sizeof(bad), &r));
+    bad[8] = 0u; bad[7] = 2u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_s875(bad, sizeof(bad), &r));
+}
+
 int main(void) {
     test_dav3_langtu_and_cloud_flight();
     test_delux_m900_and_cmk75();
@@ -10174,6 +10257,7 @@ int main(void) {
     test_hi75_wired_no_flicker_and_k98_nibble();
     test_misiom_m720_and_atk_a9pro();
     test_monka_mk6075pro_24g();
+    test_eweadn_smart875();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);
