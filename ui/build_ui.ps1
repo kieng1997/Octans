@@ -161,7 +161,14 @@ Get-Item $LibOut, $DemoExe | Format-Table Name, @{Label="KB"; Expression={[math]
 
 if (Test-Path $ObjdumpExe) {
     Write-Host "[Octans UI] DLL Imports:" -ForegroundColor Cyan
-    & $ObjdumpExe -p $DemoExe | Select-String "DLL Name:"
+    $imports = & $ObjdumpExe -p $DemoExe | Select-String "DLL Name:"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to inspect PE imports for $DemoExe!"
+    }
+    $imports | ForEach-Object { Write-Host ("  " + $_.Line.Trim()) }
+    if ($imports -match "ws2_32|winhttp|wininet|d3d11|dxgi|dcomp|oleacc|libstdc\+\+|libgcc|tdh\.dll") {
+        throw "Forbidden network, ETW, COM, or C++ runtime DLL imported by $DemoExe!"
+    }
 }
 
 if (Test-Path $NmExe) {

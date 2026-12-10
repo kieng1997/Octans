@@ -5,6 +5,7 @@
 #include "ui_brand.h"
 #include "ui_fonts.h"
 #include "ui_tray.h"
+#include "ui_taskbar.h"
 #include <mmsystem.h>
 #include <stdio.h>
 
@@ -2294,6 +2295,14 @@ bool PanelIsVisible() {
     return g_panel.want_visible && g_panel.hwnd && IsWindowVisible(g_panel.hwnd);
 }
 
+static POINT ResolvePanelTaskbarAnchor() {
+    POINT anchor = {};
+    if (GetState().display_mode != DISPLAY_MODE_TASKBAR_ONLY || !TaskbarGetAnchorPoint(&anchor)) {
+        TrayGetTaskbarAnchorPoint(&anchor);
+    }
+    return anchor;
+}
+
 void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
     if (count > MAX_DEVICES) count = MAX_DEVICES;
 
@@ -2353,8 +2362,7 @@ void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
     if (g_panel.want_visible && g_panel.hwnd && IsWindowVisible(g_panel.hwnd)) {
         if (fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) {
             if (!g_panel.has_anchor) {
-                POINT anchor = {};
-                TrayGetTaskbarAnchorPoint(&anchor);
+                POINT anchor = ResolvePanelTaskbarAnchor();
                 g_panel.anchor_x = anchor.x;
                 g_panel.anchor_y = anchor.y;
                 g_panel.has_anchor = true;
@@ -2423,13 +2431,15 @@ void PanelOnScanStateChanged() {
     float prev_h = g_panel.logical_h;
     ComputeLayoutMetrics();
     if (finished_scan && st.scan_phase == SCAN_IDLE) {
-        if (PanelIsVisible()) {
+        bool was_vis = PanelIsVisible();
+        if (was_vis) {
             ActionResetPanelPosition();
         }
-        POINT anchor = {};
-        TrayGetTaskbarAnchorPoint(&anchor);
+        POINT anchor = (was_vis && g_panel.has_anchor)
+            ? POINT{ g_panel.anchor_x, g_panel.anchor_y }
+            : ResolvePanelTaskbarAnchor();
         ComputeTargetPosition(anchor.x, anchor.y, true);
-        if (PanelIsVisible()) {
+        if (was_vis) {
             g_panel.panel_t = 1.0f;
             ApplyWindowBoundsAtomic();
             StartAnimTimer();

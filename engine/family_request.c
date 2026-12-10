@@ -35,9 +35,10 @@ void octans_proto_build_razer90(uint8_t tx_id, uint8_t cmd_id, uint8_t out91[91]
     f[89] = 0x00u;
 }
 
-int octans_proto_parse_razer90_tx(const uint8_t *buf,
+static int parse_razer90_internal(const uint8_t *buf,
                                   size_t len,
                                   uint8_t expected_cmd,
+                                  int check_tx,
                                   uint8_t expected_tx,
                                   uint8_t *out_status,
                                   uint8_t *out_val) {
@@ -50,10 +51,19 @@ int octans_proto_parse_razer90_tx(const uint8_t *buf,
     if (f[2] != 0x00u || f[3] != 0x00u || f[6] != 0x07u || f[7] != expected_cmd) {
         return 0;
     }
-    if (expected_tx != 0xFFu && f[1] != expected_tx) return 0;
+    if (check_tx && f[1] != expected_tx) return 0;
     if (out_status) *out_status = f[0];
     if (out_val) *out_val = f[9];
     return 1;
+}
+
+int octans_proto_parse_razer90_tx(const uint8_t *buf,
+                                  size_t len,
+                                  uint8_t expected_cmd,
+                                  uint8_t expected_tx,
+                                  uint8_t *out_status,
+                                  uint8_t *out_val) {
+    return parse_razer90_internal(buf, len, expected_cmd, 1, expected_tx, out_status, out_val);
 }
 
 int octans_proto_parse_razer90(const uint8_t *buf,
@@ -61,7 +71,7 @@ int octans_proto_parse_razer90(const uint8_t *buf,
                                uint8_t expected_cmd,
                                uint8_t *out_status,
                                uint8_t *out_val) {
-    return octans_proto_parse_razer90_tx(buf, len, expected_cmd, 0xFFu, out_status, out_val);
+    return parse_razer90_internal(buf, len, expected_cmd, 0, 0x00u, out_status, out_val);
 }
 
 void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]) {
@@ -1503,11 +1513,12 @@ int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_
     if (pct > 100u) return 0;
     uint8_t chg = (avail >= 8u) ? p[7] : 0u;  /* vendor charge flag (LANGTU web driver) */
     out->battery_percent = (int8_t)pct;
-    /* A keyboard on its USB cable charges by definition, even with a clear charge flag. */
+    /* A keyboard on its USB cable charges by definition, even with a clear charge flag.
+     * Keep out->conn untouched so a 2.4G receiver reading still identifies as 2.4G and merges
+     * with a concurrent direct USB wired reading into one card rather than two wired cards. */
     int charging = (chg != 0u) || (link == 3u);
     out->power_state = charging ? (pct >= 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
                                 : OCTANS_PWR_DISCHARGING;
-    if (link == 3u) out->conn = OCTANS_CONN_WIRED;
     out->valid = 1;
     return 1;
 }
@@ -5699,6 +5710,28 @@ int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
            is_bytech_wired_no_power_010c(info);
 }
 
+int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info) {
+    if (!info || info->is_bluetooth || info->vid != 0x258Au ||
+        info->feature_len < 519u || info->feature_len > 520u) {
+        return 0;
+    }
+    /* Shared 258A:010C PID hosts blank-descriptor LEOBOG/AULA ShowPower=0 boards: mute on failure. */
+    if (info->pid == 0x010Cu) return 1;
+    /* Never permanently mute keyboards matched by a supported exact wired PID (e.g. MCHOSE 01B9/01BB,
+     * RK M87 01A2, VGN 024E/027E/026A) if pass 0 or fallback pass 1 transiently times out. */
+    for (size_t q = 0; q < g_protocols_count; ++q) {
+        if (octans_dec16(g_protocols[q].pid, 2u) == 0xFFFFu) continue;
+        if (octans_proto_matches_iface(&g_protocols[q], info)) return 0;
+    }
+    return 1;
+}
+
+static int is_semico_aa55_iface(const octans_hid_info_t *info) {
+    return info && !info->is_bluetooth && !info->is_system_exclusive && info->feature_len == 0u &&
+           (info->input_len == 64u || info->input_len == 65u) &&
+           (info->output_len == 64u || info->output_len == 65u);
+}
+
 static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
     return info->vid == 0x373Bu && info->pid == 0x12F5u && info->interface_num == 3 &&
            info->usage_page == 0xFF05u && info->usage == 0x0001u && !info->is_bluetooth &&
@@ -5728,9 +5761,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
          info->usage != 0x0303u || info->input_len != 20u || info->output_len != 20u)) return 0;
     /* Semico AA55 dongles are shared across brands (1A2C:7FFF/8FFF): only the 64/65-byte
      * vendor collection carries the status exchange, never a sibling keyboard/mouse node. */
-    if (e->variant == VAR_KB_SEMICO_AA55 &&
-        (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 0u ||
-         info->input_len < 64u || info->output_len < 64u)) return 0;
+    if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
     if (e->variant == VAR_ATK_PHANTOM_8K) return is_atk_phantom_8k_interface(info);
     if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
     /* Barracuda X RACE bridge: only the 64B vendor collection of the 0552 dongle (never the
@@ -8201,30 +8232,21 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             }
         }
     } else if (e->family == FAM_KEYBOARD) {
-        if (e->variant == VAR_KB_SEMICO_AA55 && dev.output_len >= 64) {
-            int with_rid = (dev.output_len >= 65) ? 1 : 0;
+        if (e->variant == VAR_KB_SEMICO_AA55 && (dev.output_len == 64u || dev.output_len == 65u)) {
+            int with_rid = (dev.output_len == 65u) ? 1 : 0;
             size_t rlen = with_rid ? 65u : 64u;
             octans_proto_build_semico_aa55(0x0Eu, with_rid, req, rlen);
-            /* Interrupt OUT first (what the vendor web driver does) and one patient read
-             * window: with the keyboard also on its USB cable the receiver answers only
-             * after ~3 s, and a second write can restart that pending reply. */
+            /* Interrupt OUT first (what the vendor web driver does) and one patient read window
+             * on genuine 1A2C dongles/boards (USB-cabled reply takes ~3 s; a second write can
+             * restart it). Generic/broad probes keep the short 4x150 ms read window. */
             if (hid_write_intr_or_out(&dev, req, rlen) == 0) {
-                for (int t = 0; t < 6 && !ok; ++t) {
-                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 600u);
+                int max_reads = (info->vid == 0x1A2Cu) ? 6 : 4;
+                uint32_t read_ms = (info->vid == 0x1A2Cu) ? 600u : 150u;
+                for (int t = 0; t < max_reads && !ok; ++t) {
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), read_ms);
                     if (n <= 0) continue;
                     if (octans_proto_parse_semico_aa55(resp, (size_t)n, out)) { ok = 1; break; }
                     if (debug_log) dbg_hex("semico", resp, n);
-                }
-            }
-            if (!ok) {
-                Sleep(120u);
-                if (hid_write_intr_or_out(&dev, req, rlen) == 0) {
-                    for (int t = 0; t < 2 && !ok; ++t) {
-                        int n = octans_hid_read_input(&dev, resp, sizeof(resp), 400u);
-                        if (n <= 0) continue;
-                        if (octans_proto_parse_semico_aa55(resp, (size_t)n, out)) { ok = 1; break; }
-                        if (debug_log) dbg_hex("semico", resp, n);
-                    }
                 }
             }
         } else if (e->variant == VAR_KB_CHERRY_EVISION && dev.output_len >= 8u && dev.can_read) {
@@ -9953,6 +9975,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     /* Barracuda samples are scheduled by the engine between complete scans. */
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
+    if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
     if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3 ||
          e->variant == VAR_INDEP_CHERRY_MW5500 || e->variant == VAR_INDEP_ROG_PELTA ||
          e->variant == VAR_INDEP_XIBERIA_K03S_BLK || e->variant == VAR_INDEP_NUPHY_WH80 ||

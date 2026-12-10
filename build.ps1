@@ -166,9 +166,12 @@ Write-Host "[7/7] Checking DLL imports (offline & zero non-system dependencies).
 foreach ($bin in @("build\octans-cli.exe", "build\Octans.exe")) {
     Write-Host "  $bin imports:"
     $imports = & llvm-objdump -p $bin | Select-String "DLL Name:"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to inspect PE imports for $bin!"
+    }
     $imports | ForEach-Object { Write-Host ("    " + $_.Line.Trim()) }
-    if ($imports -match "ws2_32|winhttp|wininet|d3d11|dxgi|dcomp|libstdc\+\+|libgcc_s|tdh\.dll") {
-        throw "Forbidden network, ETW, or C++ runtime DLL imported by $bin!"
+    if ($imports -match "ws2_32|winhttp|wininet|d3d11|dxgi|dcomp|oleacc|libstdc\+\+|libgcc|tdh\.dll") {
+        throw "Forbidden network, ETW, COM, or C++ runtime DLL imported by $bin!"
     }
 }
 

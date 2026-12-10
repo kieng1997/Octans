@@ -21,8 +21,8 @@ int octans_proto_parse_razer90(const uint8_t *buf,
                                uint8_t expected_cmd,
                                uint8_t *out_status,
                                uint8_t *out_val);
-/* Same frame, but the answer must echo `expected_tx` (0xFF = accept any). Receivers push
- * unsolicited frames (transaction 0x1C / cmd 0x93) that must never be read as a level. */
+/* Same frame, but the answer must echo `expected_tx` (all values including 0xFF checked).
+ * Receivers push unsolicited frames (tx 0x1C / cmd 0x93) that must not be read as a level. */
 int octans_proto_parse_razer90_tx(const uint8_t *buf,
                                   size_t len,
                                   uint8_t expected_cmd,
@@ -437,6 +437,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
 /** Exact USB IDs whose vendor protocol is incompatible with generic probes. */
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info);
+int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info);
 int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info);
 void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
                                         size_t count, uint8_t *excluded);

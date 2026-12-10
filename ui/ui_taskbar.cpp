@@ -758,6 +758,15 @@ struct FullscreenEnumCtx {
     bool covered;
 };
 
+static bool IsWindowAbove(HWND top, HWND bottom) {
+    HWND cur = GetWindow(bottom, GW_HWNDPREV);
+    for (int steps = 0; cur && steps < 256; ++steps) {
+        if (cur == top) return true;
+        cur = GetWindow(cur, GW_HWNDPREV);
+    }
+    return false;
+}
+
 static BOOL CALLBACK FullscreenEnumProc(HWND hwnd, LPARAM lp) {
     auto *ctx = reinterpret_cast<FullscreenEnumCtx *>(lp);
     if (!hwnd || hwnd == ctx->bar || hwnd == ctx->self || hwnd == ctx->tip || hwnd == GetShellWindow()) {
@@ -793,7 +802,8 @@ static BOOL CALLBACK FullscreenEnumProc(HWND hwnd, LPARAM lp) {
     RECT intersection = {};
     if (GetWindowVisibleRect(hwnd, &rect) &&
         IntersectRect(&intersection, &rect, &ctx->monitor_rect) &&
-        EqualRect(&intersection, &ctx->monitor_rect)) {
+        EqualRect(&intersection, &ctx->monitor_rect) &&
+        IsWindowAbove(hwnd, ctx->bar)) {
         ctx->covered = true;
         return FALSE;
     }
@@ -810,15 +820,6 @@ static bool IsMonitorCoveredByFullscreen(HWND bar, const RECT &monitor_rect) {
     ctx.covered = false;
     EnumWindows(FullscreenEnumProc, reinterpret_cast<LPARAM>(&ctx));
     return ctx.covered;
-}
-
-static bool IsWindowAbove(HWND top, HWND bottom) {
-    HWND cur = GetWindow(bottom, GW_HWNDPREV);
-    for (int steps = 0; cur && steps < 256; ++steps) {
-        if (cur == top) return true;
-        cur = GetWindow(cur, GW_HWNDPREV);
-    }
-    return false;
 }
 
 static HWND FindInsertAfterTaskbar(HWND bar, HWND self) {

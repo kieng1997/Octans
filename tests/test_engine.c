@@ -9364,6 +9364,23 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
     ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
 
+    /* Exact wired 258A keyboards must never enter dead_wired_258a_groups even if wildcard pass 1 runs */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x258Au; info.usage_page = 0xFF00u; info.usage = 0x0001u; info.feature_len = 520u;
+    info.pid = 0x010Cu;
+    ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&info));
+    info.pid = 0x9999u;
+    ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&info));
+    info.pid = 0x01B9u;
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info));
+    info.pid = 0x01BBu;
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info));
+    info.usage_page = 0xFF02u; info.usage = 0x0000u;
+    info.pid = 0x01A2u;
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info));
+    info.pid = 0x024Eu;
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info));
+
     /* 2. #132 KZZI V2.6 low-nibble length mask in octans_proto_parse_mchose_by */
     uint8_t k98_ok[20] = {0x13u, 0x4Au, 0x01u, 0x00u, 0x12u, 0x58u, 0x00u,
                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC8u};
@@ -9403,7 +9420,13 @@ static void test_dav3_langtu_and_cloud_flight(void) {
     memcpy(rz_push, rz91, sizeof(rz_push));
     rz_push[2] = 0x1Cu; /* unsolicited receiver push */
     ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(rz_push, sizeof(rz_push), 0x80u, 0x1Fu, &st, &val));
+    ASSERT_EQ_INT(0, octans_proto_parse_razer90_tx(rz_push, sizeof(rz_push), 0x80u, 0xFFu, &st, &val));
     ASSERT_EQ_INT(1, octans_proto_parse_razer90(rz_push, sizeof(rz_push), 0x80u, &st, &val));
+
+    uint8_t rz_ff[91];
+    memcpy(rz_ff, rz91, sizeof(rz_ff));
+    rz_ff[2] = 0xFFu;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90_tx(rz_ff, sizeof(rz_ff), 0x80u, 0xFFu, &st, &val));
 
     /* 2. Exact Razer rows: 00B6 cabled, 00B7 receiver. */
     memset(&info, 0, sizeof(info));
@@ -9455,10 +9478,41 @@ static void test_dav3_langtu_and_cloud_flight(void) {
 
     const uint8_t sem_usb[9] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x64, 0x03, 0x00, 0x00};
     octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
     ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_usb, sizeof(sem_usb), &r));
     ASSERT_EQ_INT(100, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
-    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)r.conn);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)r.conn);
+
+    /* Concurrent 2.4G receiver (8FFF reporting link=3) + direct USB wired (B002) must merge
+     * into a single 2.4G charging card rather than splitting into two wired cards. */
+    octans_merge_state_t ms;
+    octans_merge_init(&ms);
+    const uint8_t sem_l99_usb_chg[15] = {0x00, 0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x50, 0x03, 0x00,
+                                         0x1A, 0x2C, 0xB0, 0x02, 0x00, 0x08};
+    octans_proto_reading_t batch[2];
+    octans_reading_init(&batch[0]);
+    batch[0].vid = 0x1A2Cu; batch[0].pid = 0x8FFFu;
+    batch[0].kind = OCTANS_DEV_KEYBOARD; batch[0].conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(batch[0].brand, L"AJAZZ"); wcscpy(batch[0].name, L"AJAZZ AK820 Max/Plus");
+    strcpy(batch[0].stable_id, "1a2c:8fff@port1");
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_l99_usb_chg, sizeof(sem_l99_usb_chg), &batch[0]));
+
+    octans_reading_init(&batch[1]);
+    batch[1].vid = 0x1A2Cu; batch[1].pid = 0xB002u;
+    batch[1].kind = OCTANS_DEV_KEYBOARD; batch[1].conn = OCTANS_CONN_WIRED;
+    wcscpy(batch[1].brand, L"LANGTU"); wcscpy(batch[1].name, L"LANGTU L99 (Wired)");
+    strcpy(batch[1].stable_id, "1a2c:b002@port2");
+    ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_l99_usb_chg, sizeof(sem_l99_usb_chg), &batch[1]));
+
+    octans_merge_apply(&ms, batch, 2u, 1000ULL);
+    octans_device_view_t views[4];
+    size_t vc = octans_merge_export(&ms, views, 4u);
+    ASSERT_EQ_INT(1, (int)vc);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+    ASSERT_EQ_INT(80, views[0].battery_percent);
+    ASSERT_EQ_INT(0, wcscmp(views[0].name, L"LANGTU L99"));
 
     const uint8_t sem_other_cmd[9] = {0xAA, 0x55, 0xCC, 0x33, 0x07, 0x50, 0x01, 0x00, 0x00};
     octans_reading_init(&r);
@@ -9502,6 +9556,19 @@ static void test_dav3_langtu_and_cloud_flight(void) {
             g_protocols[i].variant == VAR_KB_SEMICO_AA55) { semico_hit = 1; break; }
     }
     ASSERT_EQ_INT(0, semico_hit);
+
+    const proto_entry_t *e_sem = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_dec16(g_protocols[i].vid, 1u) == 0x1A2Cu &&
+            octans_dec16(g_protocols[i].pid, 2u) == 0x8FFFu) { e_sem = &g_protocols[i]; break; }
+    }
+    ASSERT_TRUE(e_sem != NULL);
+    info.input_len = 66u; info.output_len = 66u; info.feature_len = 0u;
+    ASSERT_EQ_INT(0, octans_proto_matches_iface(e_sem, &info));
+    ASSERT_EQ_INT(0, octans_proto_query_iface_ex(e_sem, &info, NULL, 0u, 0u, 0, &r));
+    info.input_len = 65u; info.output_len = 65u; info.feature_len = 1u;
+    ASSERT_EQ_INT(0, octans_proto_matches_iface(e_sem, &info));
+    ASSERT_EQ_INT(0, octans_proto_query_iface_ex(e_sem, &info, NULL, 0u, 0u, 0, &r));
 
     memset(&info, 0, sizeof(info));
     info.vid = 0x1A2Cu; info.pid = 0xB002u; info.usage_page = 0xFF02u; info.usage = 0x0002u;
