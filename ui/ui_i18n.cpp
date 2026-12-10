@@ -248,6 +248,14 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
 
     /* STR_SETTINGS_GENERAL */
     { L"\u5e38\u89c4", L"\u4e00\u822c", L"General", L"\u4e00\u822c", L"\uc77c\ubc18", L"\u041e\u0441\u043d\u043e\u0432\u043d\u044b\u0435" },
+    /* STR_THEME_MODE */
+    { L"\u5916\u89c2\u4e3b\u9898", L"\u5916\u89c0\u4e3b\u984c", L"Appearance", L"\u5916\u89b3\u30c6\u30fc\u30de", L"\ud14c\ub9c8", L"\u0422\u0435\u043c\u0430" },
+    /* STR_THEME_AUTO */
+    { L"\u81ea\u52a8", L"\u81ea\u52d5", L"Auto", L"\u81ea\u52d5", L"\uc790\ub3d9", L"\u0410\u0432\u0442\u043e" },
+    /* STR_THEME_LIGHT */
+    { L"\u6d45\u8272", L"\u6dfa\u8272", L"Light", L"\u30e9\u30a4\u30c8", L"\ub77c\uc774\ud2b8", L"\u0421\u0432\u0435\u0442\u043b\u0430\u044f" },
+    /* STR_THEME_DARK */
+    { L"\u6df1\u8272", L"\u6df1\u8272", L"Dark", L"\u30c0\u30fc\u30af", L"\ub2e4\ud06c", L"\u0422\u0451\u043c\u043d\u0430\u044f" },
     /* STR_AUTOSTART */
     { L"\u5f00\u673a\u81ea\u542f\u52a8", L"\u958b\u6a5f\u81ea\u52d5\u555f\u52d5", L"Launch at startup", L"Windows \u8d77\u52d5\u6642\u306b\u5b9f\u884c", L"\uc2dc\uc791 \uc2dc \uc790\ub3d9 \uc2e4\ud589", L"\u0410\u0432\u0442\u043e\u0437\u0430\u043f\u0443\u0441\u043a" },
     /* STR_AUTOSTART_DESC */

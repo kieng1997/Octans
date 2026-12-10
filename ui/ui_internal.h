@@ -52,6 +52,12 @@ enum BatteryDisplayMode : uint8_t {
     DISPLAY_MODE_BOTH         = 2  /* Both system tray and taskbar capsule */
 };
 
+enum ThemeMode : uint8_t {
+    THEME_MODE_SYSTEM = 0, /* Follow Windows AppsUseLightTheme (default) */
+    THEME_MODE_LIGHT  = 1, /* Force Light */
+    THEME_MODE_DARK   = 2  /* Force Dark */
+};
+
 enum TrayStyle : uint8_t {
     TRAY_STYLE_OCTANS = 0, /* Scheme 1 (Default): Liquid silhouette fill with 3-stop gradient (+ flowing wave in panel) */
     TRAY_STYLE_NEBULA = 1, /* Scheme 2: Classic circular battery ring + sleek outline icons */
@@ -309,6 +315,7 @@ struct UiState {
     DWORD ui_thread_id = 0;
     bool initialized = false;
     bool com_initialized = false;
+    ThemeMode theme_mode = THEME_MODE_SYSTEM;
     bool is_dark = false;
     bool modal_open = false;
     bool is_scanning = false;
@@ -435,6 +442,7 @@ void ActionSavePanelPosition(int x, int y);
 void ActionResetPanelPosition();
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
+void ActionSetThemeMode(ThemeMode mode);
 void ActionSetDisplayMode(BatteryDisplayMode mode);
 void ActionSetTaskbarDisplay(const wchar_t *display);
 void ActionTaskbarLeftClick(int anchor_x, int anchor_y);

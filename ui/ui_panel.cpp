@@ -91,6 +91,8 @@ struct PanelContext {
     float refresh_tip_t = 0.0f;
     float refresh_done_sec = 0.0f;
     bool refresh_done_active = false;
+    float theme_blend = 0.0f;
+    float theme_blend_target = 0.0f;
     float scan_locked_w = 0.0f;
     float scan_locked_grid_h = 0.0f;
     bool was_in_scan = false;
@@ -377,7 +379,7 @@ static void ComputeLayoutMetrics() {
 
     if (count <= 1) {
         cols = 1;
-        grid_w = kCardW + ((st.auto_check_updates && st.update_available) ? 108.0f : 76.0f); /* Consistent 1-device width & header clearance */
+        grid_w = kCardW + 76.0f; /* Fixed 1-device width — update pill must never resize panel */
         g_panel.logical_w = kPanelPadX * 2.0f + grid_w;
         grid_content_h = (count == 0 && st.demo_hooks.on_action != nullptr) ? 116.0f : kCardH;
         grid_view_h = grid_content_h;
@@ -413,9 +415,9 @@ static void ComputeLayoutMetrics() {
     float ref_r = g_panel.more_btn_rc.left - 4.0f;
     g_panel.refresh_btn_rc = MakeRect(ref_r - btn_sz, btn_y, ref_r, btn_y + btn_sz);
     if (st.auto_check_updates && st.update_available && st.scan_phase == SCAN_IDLE && !(st.demo_hooks.on_action != nullptr)) {
-        float pill_w = 58.0f;
+        float pill_w = (count <= 1) ? 54.0f : 58.0f;
         float pill_h = 21.0f;
-        float pill_r = g_panel.refresh_btn_rc.left - 6.0f;
+        float pill_r = g_panel.refresh_btn_rc.left - 5.0f;
         float pill_y = kPanelPadTop + (kHeaderH - pill_h) * 0.5f;
         g_panel.update_pill_rc = MakeRect(pill_r - pill_w, pill_y, pill_r, pill_y + pill_h);
     } else {
@@ -886,7 +888,9 @@ static void RenderPanel(HDC paint_dc = nullptr) {
         return;
     }
 
-    ThemePalette pal = GetThemePalette(st.is_dark);
+    float tb = ClampF(g_panel.theme_blend, 0.0f, 1.0f);
+    bool blend_dark = (tb >= 0.5f);
+    ThemePalette pal = LerpThemePalette(GetThemePalette(false), GetThemePalette(true), tb);
     ID2D1RenderTarget *ctx = g_panel.rt.Get();
 
     /* Open mode: panel surface strictly 1:1 with Win11 DWM Acrylic HWND (zero double layer).
@@ -965,7 +969,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
         g_panel.d2d_factory.Get(),
         ctx,
         wm_rc,
-        st.is_dark,
+        blend_dark,
         g_panel.brand_anim_t,
         content_alpha
     );
@@ -981,10 +985,11 @@ static void RenderPanel(HDC paint_dc = nullptr) {
         wcsncpy(count_buf, Tr(STR_PANEL_NO_DEV), 47);
     }
     count_buf[47] = L'\0';
+    float sub_left = kPanelPadX + 79.0f;
     float sub_right = (g_panel.update_pill_rc.right > g_panel.update_pill_rc.left)
         ? (g_panel.update_pill_rc.left - 6.0f)
         : (g_panel.refresh_btn_rc.left - 6.0f);
-    D2D1_RECT_F sub_rc = MakeRect(kPanelPadX + 79.0f, header_top + 3.0f, sub_right, header_bot);
+    D2D1_RECT_F sub_rc = MakeRect(sub_left, header_top + 3.0f, sub_right, header_bot);
 
     /* Subtle whisper-quiet header cross-fade ("· 已刷新") when manual refresh completes */
     float ref_badge_a = 0.0f;
@@ -998,29 +1003,35 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             ref_badge_a = 1.0f - EaseOutCubic((t - 1.34f) / 0.44f);
         }
     }
-    if (ref_badge_a < 0.99f) {
-        D2D1_RECT_F cnt_rc = MakeRect(sub_rc.left, sub_rc.top - ref_badge_a * 2.5f, sub_rc.right, sub_rc.bottom - ref_badge_a * 2.5f);
-        set_col(pal.text_secondary, 1.0f - ref_badge_a);
-        ctx->DrawText(count_buf, static_cast<UINT32>(wcslen(count_buf)), g_panel.fmt_subtitle.Get(), cnt_rc, brush.Get());
-    }
-    if (ref_badge_a > 0.01f) {
-        const wchar_t *ref_txt = Tr(STR_PANEL_REFRESHED);
-        D2D1_RECT_F done_rc = MakeRect(sub_rc.left, sub_rc.top + (1.0f - ref_badge_a) * 2.5f, sub_rc.right, sub_rc.bottom + (1.0f - ref_badge_a) * 2.5f);
-        set_col(st.is_dark ? HexColor(0x34D399, 0.95f) : HexColor(0x10B981, 0.95f), ref_badge_a);
-        ctx->DrawText(ref_txt, static_cast<UINT32>(wcslen(ref_txt)), g_panel.fmt_subtitle.Get(), done_rc, brush.Get());
+    if (sub_right - sub_left >= 44.0f) {
+        if (ref_badge_a < 0.99f) {
+            D2D1_RECT_F cnt_rc = MakeRect(sub_rc.left, sub_rc.top - ref_badge_a * 2.5f, sub_rc.right, sub_rc.bottom - ref_badge_a * 2.5f);
+            set_col(pal.text_secondary, 1.0f - ref_badge_a);
+            ctx->DrawText(count_buf, static_cast<UINT32>(wcslen(count_buf)), g_panel.fmt_subtitle.Get(), cnt_rc, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        if (ref_badge_a > 0.01f) {
+            const wchar_t *ref_txt = Tr(STR_PANEL_REFRESHED);
+            D2D1_RECT_F done_rc = MakeRect(sub_rc.left, sub_rc.top + (1.0f - ref_badge_a) * 2.5f, sub_rc.right, sub_rc.bottom + (1.0f - ref_badge_a) * 2.5f);
+            set_col(LerpColor(HexColor(0x10B981, 0.95f), HexColor(0x34D399, 0.95f), tb), ref_badge_a);
+            ctx->DrawText(ref_txt, static_cast<UINT32>(wcslen(ref_txt)), g_panel.fmt_subtitle.Get(), done_rc, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
     }
 
     /* Optional top-right new-version notification pill ("↑ 新版") */
     if (g_panel.update_pill_rc.right > g_panel.update_pill_rc.left) {
         const D2D1_RECT_F &ur = g_panel.update_pill_rc;
         bool hov = (g_panel.hover_header_btn == 4);
-        D2D1_COLOR_F up_fg = st.is_dark ? HexColor(0x34D399, 1.0f) : HexColor(0x059669, 1.0f);
-        D2D1_COLOR_F up_bg = st.is_dark
-            ? (hov ? HexColor(0x34D399, 0.24f) : HexColor(0x34D399, 0.14f))
-            : (hov ? HexColor(0x10B981, 0.18f) : HexColor(0x10B981, 0.10f));
-        D2D1_COLOR_F up_bd = st.is_dark
-            ? HexColor(0x34D399, hov ? 0.65f : 0.36f)
-            : HexColor(0x059669, hov ? 0.55f : 0.30f);
+        D2D1_COLOR_F up_fg = LerpColor(HexColor(0x059669, 1.0f), HexColor(0x34D399, 1.0f), tb);
+        D2D1_COLOR_F up_bg = LerpColor(
+            hov ? HexColor(0x10B981, 0.18f) : HexColor(0x10B981, 0.10f),
+            hov ? HexColor(0x34D399, 0.24f) : HexColor(0x34D399, 0.14f),
+            tb
+        );
+        D2D1_COLOR_F up_bd = LerpColor(
+            HexColor(0x059669, hov ? 0.55f : 0.30f),
+            HexColor(0x34D399, hov ? 0.65f : 0.36f),
+            tb
+        );
 
         set_col(up_bg);
         ctx->FillRoundedRectangle(MakeRoundedRect(ur, 10.5f, 10.5f), brush.Get());
@@ -1087,7 +1098,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 ctx,
                 cx, cy,
                 19.0f,
-                st.is_dark,
+                blend_dark,
                 false,
                 g_panel.brand_anim_t,
                 content_alpha * empty_a
@@ -1104,18 +1115,22 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 D2D1_ROUNDED_RECT drr = MakeRoundedRect(br, 14.0f, 14.0f);
 
                 /* Refined Apple/Octans frosted tinted pill (light & airy, never heavy) */
-                D2D1_COLOR_F accent = st.is_dark ? HexColor(0x34D399, 1.0f) : HexColor(0x059669, 1.0f);
-                D2D1_COLOR_F bg = st.is_dark
-                    ? (hov ? HexColor(0x34D399, 0.18f) : MakeColor(1.0f, 1.0f, 1.0f, 0.085f))
-                    : (hov ? HexColor(0x10B981, 0.13f) : MakeColor(1.0f, 1.0f, 1.0f, 0.92f));
-                D2D1_COLOR_F bd = st.is_dark
-                    ? (hov ? HexColor(0x34D399, 0.55f) : MakeColor(1.0f, 1.0f, 1.0f, 0.14f))
-                    : (hov ? HexColor(0x10B981, 0.45f) : MakeColor(0.0f, 0.0f, 0.0f, 0.09f));
+                D2D1_COLOR_F accent = LerpColor(HexColor(0x059669, 1.0f), HexColor(0x34D399, 1.0f), tb);
+                D2D1_COLOR_F bg = LerpColor(
+                    hov ? HexColor(0x10B981, 0.13f) : MakeColor(1.0f, 1.0f, 1.0f, 0.92f),
+                    hov ? HexColor(0x34D399, 0.18f) : MakeColor(1.0f, 1.0f, 1.0f, 0.085f),
+                    tb
+                );
+                D2D1_COLOR_F bd = LerpColor(
+                    hov ? HexColor(0x10B981, 0.45f) : MakeColor(0.0f, 0.0f, 0.0f, 0.09f),
+                    hov ? HexColor(0x34D399, 0.55f) : MakeColor(1.0f, 1.0f, 1.0f, 0.14f),
+                    tb
+                );
                 D2D1_COLOR_F fg = hov ? accent : pal.text_primary;
 
-                if (!st.is_dark) {
+                if (tb < 0.99f) {
                     /* Soft ambient shadow under light pill */
-                    set_col(MakeColor(0.0f, 0.0f, 0.0f, 0.045f), empty_a);
+                    set_col(MakeColor(0.0f, 0.0f, 0.0f, 0.045f * (1.0f - tb)), empty_a);
                     ctx->FillRoundedRectangle(
                         MakeRoundedRect(MakeRect(br.left, br.top + 1.0f, br.right, br.bottom + 1.5f), 14.0f, 14.0f),
                         brush.Get()
@@ -1419,9 +1434,9 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 set_card_col(pal.ring_low, 0.94f);
             } else if (sem_kind == 2) {
                 if (d.power_state == OCTANS_PWR_CHARGING) {
-                    set_card_col(st.is_dark ? HexColor(0x38BDF8, 1.0f) : HexColor(0x0EA5E9, 1.0f), 0.94f);
+                    set_card_col(LerpColor(HexColor(0x0EA5E9, 1.0f), HexColor(0x38BDF8, 1.0f), tb), 0.94f);
                 } else {
-                    set_card_col(st.is_dark ? HexColor(0x34DE89, 1.0f) : HexColor(0x1EB870, 1.0f), 0.94f);
+                    set_card_col(LerpColor(HexColor(0x1EB870, 1.0f), HexColor(0x34DE89, 1.0f), tb), 0.94f);
                 }
             } else if (sem_kind == 3) {
                 set_card_col(pal.text_muted);
@@ -1470,7 +1485,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 g_panel.round_stroke.Get(),
                 vcx, vcy,
                 compact_scan ? 19.5f : 22.0f,
-                st.is_dark,
+                blend_dark,
                 g_panel.scan_done_sec / 0.75f,
                 content_alpha * ov_a
             );
@@ -1483,7 +1498,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             }
             done_lbl[63] = L'\0';
             float rev = EaseOutCubic(ClampF(g_panel.scan_done_sec / 0.45f, 0.0f, 1.0f));
-            set_col(st.is_dark ? HexColor(0x34D399, 0.98f) : HexColor(0x059669, 0.98f), ov_a);
+            set_col(LerpColor(HexColor(0x059669, 0.98f), HexColor(0x34D399, 0.98f), tb), ov_a);
             DrawProgressiveRevealText(ctx, done_lbl, g_panel.fmt_empty.Get(), msg_rc, brush.Get(), rev);
         } else {
             float scan_msg_top = vcy + (compact_scan ? 50.0f : 58.0f);
@@ -1494,7 +1509,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 g_panel.round_stroke.Get(),
                 vcx, vcy,
                 compact_scan ? 18.5f : 21.0f,
-                st.is_dark,
+                blend_dark,
                 g_panel.scan_elapsed_sec,
                 content_alpha * ov_a,
                 g_panel.scan_anim_variant
@@ -1549,7 +1564,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             MultiByteToWideChar(CP_UTF8, 0, st.update_version, -1, vw, 32);
             wchar_t up_hint[96] = {};
             _snwprintf(up_hint, 95, Tr(STR_UPDATE_FOUND_HINT_FMT), vw[0] ? vw : L"");
-            set_col(st.is_dark ? HexColor(0x34D399, 0.96f) : HexColor(0x059669, 0.96f));
+            set_col(LerpColor(HexColor(0x059669, 0.96f), HexColor(0x34D399, 0.96f), tb));
             ctx->DrawText(up_hint, static_cast<UINT32>(wcslen(up_hint)), g_panel.fmt_tooltip.Get(), ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         } else {
             wchar_t idle_hint[96] = {};
@@ -1592,7 +1607,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
         D2D1_RECT_F trc = MakeRect(tl, tt, tl + tip_w, tt + tip_h);
         D2D1_ROUNDED_RECT trr = MakeRoundedRect(trc, 7.0f, 7.0f);
 
-        set_col(st.is_dark ? HexColor(0x2A2A30, 0.96f) : HexColor(0xFFFFFF, 0.96f), rt_a);
+        set_col(LerpColor(HexColor(0xFFFFFF, 0.96f), HexColor(0x2A2A30, 0.96f), tb), rt_a);
         ctx->FillRoundedRectangle(trr, brush.Get());
         set_col(pal.panel_outer_border, rt_a);
         ctx->DrawRoundedRectangle(trr, brush.Get(), 0.9f);
@@ -1798,6 +1813,12 @@ static void StepAnimations() {
         } else {
             any_active = true;
         }
+    }
+    if (fabsf(g_panel.theme_blend - g_panel.theme_blend_target) > 0.002f) {
+        g_panel.theme_blend = LerpF(g_panel.theme_blend, g_panel.theme_blend_target, 1.0f - expf(-dt * 14.0f));
+        any_active = true;
+    } else {
+        g_panel.theme_blend = g_panel.theme_blend_target;
     }
 
     /* 6. Gentle flowing dual-layer water wave for Octans (default liquid) style while panel is open */
@@ -2192,6 +2213,7 @@ bool PanelInit() {
 
     DisableWindowIme(g_panel.hwnd);
     g_panel.dpi = GetWindowDpiSafe(g_panel.hwnd);
+    g_panel.theme_blend = g_panel.theme_blend_target = GetState().is_dark ? 1.0f : 0.0f;
     g_panel.backdrop_supported = ApplyWin11Backdrop(g_panel.hwnd, GetState().is_dark);
     RandomizeScanAnimVariant();
     ComputeLayoutMetrics();
@@ -2237,6 +2259,7 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
         }
     }
     ComputeTargetPosition(anchor_x, anchor_y);
+    g_panel.theme_blend = g_panel.theme_blend_target = GetState().is_dark ? 1.0f : 0.0f;
     g_panel.backdrop_supported = ApplyWin11Backdrop(g_panel.hwnd, GetState().is_dark);
 
     bool opening_fresh = !IsWindowVisible(g_panel.hwnd) || !g_panel.want_visible;
@@ -2456,9 +2479,15 @@ void PanelOnScanStateChanged() {
 
 void PanelOnThemeChanged(bool is_dark) {
     if (!g_panel.hwnd) return;
+    g_panel.theme_blend_target = is_dark ? 1.0f : 0.0f;
     g_panel.backdrop_supported = ApplyWin11Backdrop(g_panel.hwnd, is_dark);
     if (PanelIsVisible()) {
         RenderPanel();
+        if (fabsf(g_panel.theme_blend - g_panel.theme_blend_target) > 0.002f) {
+            StartAnimTimer(true);
+        }
+    } else {
+        g_panel.theme_blend = g_panel.theme_blend_target;
     }
 }
 

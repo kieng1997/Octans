@@ -100,6 +100,54 @@ ThemePalette GetThemePalette(bool is_dark) {
     return p;
 }
 
+ThemePalette LerpThemePalette(const ThemePalette &a, const ThemePalette &b, float t) {
+    float k = ClampF(t, 0.0f, 1.0f);
+    if (k <= 0.001f) return a;
+    if (k >= 0.999f) return b;
+
+    auto lc = [k](const D2D1_COLOR_F &c0, const D2D1_COLOR_F &c1) -> D2D1_COLOR_F {
+        return MakeColor(
+            LerpF(c0.r, c1.r, k),
+            LerpF(c0.g, c1.g, k),
+            LerpF(c0.b, c1.b, k),
+            LerpF(c0.a, c1.a, k)
+        );
+    };
+
+    ThemePalette p = {};
+    p.is_dark              = (k >= 0.5f);
+    p.panel_tint           = lc(a.panel_tint, b.panel_tint);
+    p.panel_fallback_bg    = lc(a.panel_fallback_bg, b.panel_fallback_bg);
+    p.panel_outer_border   = lc(a.panel_outer_border, b.panel_outer_border);
+    p.panel_inner_specular = lc(a.panel_inner_specular, b.panel_inner_specular);
+    p.card_bg              = lc(a.card_bg, b.card_bg);
+    p.card_bg_hover        = lc(a.card_bg_hover, b.card_bg_hover);
+    p.card_border          = lc(a.card_border, b.card_border);
+    p.card_border_pinned   = lc(a.card_border_pinned, b.card_border_pinned);
+    p.btn_hover_bg         = lc(a.btn_hover_bg, b.btn_hover_bg);
+    p.btn_icon             = lc(a.btn_icon, b.btn_icon);
+    p.btn_icon_hover       = lc(a.btn_icon_hover, b.btn_icon_hover);
+    p.text_primary         = lc(a.text_primary, b.text_primary);
+    p.text_secondary       = lc(a.text_secondary, b.text_secondary);
+    p.text_muted           = lc(a.text_muted, b.text_muted);
+    p.ring_track           = lc(a.ring_track, b.ring_track);
+    p.ring_normal          = lc(a.ring_normal, b.ring_normal);
+    p.ring_mid             = lc(a.ring_mid, b.ring_mid);
+    p.ring_low             = lc(a.ring_low, b.ring_low);
+    p.ring_charging        = lc(a.ring_charging, b.ring_charging);
+    p.ring_muted           = lc(a.ring_muted, b.ring_muted);
+    p.kit_track            = lc(a.kit_track, b.kit_track);
+    p.kit_detail_ink       = lc(a.kit_detail_ink, b.kit_detail_ink);
+    p.glyph_active         = lc(a.glyph_active, b.glyph_active);
+    p.glyph_muted          = lc(a.glyph_muted, b.glyph_muted);
+    p.bolt_badge_bg        = lc(a.bolt_badge_bg, b.bolt_badge_bg);
+    p.bolt_color           = lc(a.bolt_color, b.bolt_color);
+    p.tooltip_bg           = lc(a.tooltip_bg, b.tooltip_bg);
+    p.tooltip_border       = lc(a.tooltip_border, b.tooltip_border);
+    p.scroll_thumb         = lc(a.scroll_thumb, b.scroll_thumb);
+    return p;
+}
+
 bool IsDeviceMuted(const octans_device_view_t &dev) {
     return dev.power_state == OCTANS_PWR_SLEEPING ||
            dev.power_state == OCTANS_PWR_OFFLINE;

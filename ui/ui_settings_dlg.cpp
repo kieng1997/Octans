@@ -2,6 +2,7 @@
 #include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_fonts.h"
+#include <mmsystem.h>
 #include <stdio.h>
 
 namespace octans_ui {
@@ -11,6 +12,9 @@ static constexpr UINT_PTR TIMER_SETTINGS_ANIM = 1;
 enum SettingsHit : int {
     SET_HIT_NONE = 0,
     SET_HIT_CLOSE,
+    SET_HIT_THEME_AUTO,
+    SET_HIT_THEME_LIGHT,
+    SET_HIT_THEME_DARK,
     SET_HIT_AUTOSTART,
     SET_HIT_AUTO_UPDATE,
     SET_HIT_DISPLAY_MODE,
@@ -28,7 +32,7 @@ struct SettingsState {
     HWND owner = nullptr;
     UINT dpi = 96;
     float logical_w = 280.0f;
-    float logical_h = 334.0f;
+    float logical_h = 396.0f;
 
     bool ready_for_dismiss = false;
     bool dropdown_open = false;
@@ -40,6 +44,7 @@ struct SettingsState {
     int hover_zone = SET_HIT_NONE;
 
     bool anim_active = false;
+    bool anim_period_active = false;
     LARGE_INTEGER qpc_freq = {};
     LARGE_INTEGER qpc_last = {};
     float auto_pos = 0.0f;
@@ -47,10 +52,18 @@ struct SettingsState {
     float upd_pos = 0.0f;
     float upd_target = 0.0f;
     float close_ht = 0.0f;
+    float theme_seg_pos = 0.0f;
+    float theme_seg_target = 0.0f;
+    float theme_blend = 0.0f;
+    float theme_blend_target = 0.0f;
+    float theme_press_t = 0.0f;
 
     D2D1_RECT_F rc_header = {};
     D2D1_RECT_F rc_close = {};
     D2D1_RECT_F rc_gen_card = {};
+    D2D1_RECT_F rc_theme_row = {};
+    D2D1_RECT_F rc_theme_track = {};
+    D2D1_RECT_F rc_theme_seg[3] = {};
     D2D1_RECT_F rc_autostart = {};
     D2D1_RECT_F rc_auto_update = {};
     D2D1_RECT_F rc_display_mode = {};
@@ -85,41 +98,62 @@ static D2D1_COLOR_F LerpColorS(const D2D1_COLOR_F &a, const D2D1_COLOR_F &b, flo
     );
 }
 
-static void LayoutSettings(SettingsState &s) {
+static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const float w = 280.0f;
     s.logical_w = w;
 
-    s.rc_header   = MakeRect(0.0f, 0.0f, w, 46.0f);
-    s.rc_close    = MakeRect(w - 38.0f, 10.0f, w - 10.0f, 38.0f);
+    bool show_monitor = (GetState().display_mode != DISPLAY_MODE_TRAY_ONLY);
+    float normal_h = show_monitor ? 538.0f : 448.0f;
+    bool compact = (max_logical_h > 0.0f && normal_h > max_logical_h);
+
+    float header_h = compact ? 38.0f : 46.0f;
+    float close_sz = compact ? 24.0f : 28.0f;
+    float close_y  = (header_h - close_sz) * 0.5f;
+    s.rc_header = MakeRect(0.0f, 0.0f, w, header_h);
+    s.rc_close  = MakeRect(w - 10.0f - close_sz, close_y, w - 10.0f, close_y + close_sz);
 
     const float pad_x = 14.0f;
     const float card_l = pad_x;
     const float card_r = w - pad_x;
 
-    float y = 66.0f;
-    float row_h = 52.0f;
-    float mode_y = y + row_h * 2.0f;
-    bool show_monitor = (GetState().display_mode != DISPLAY_MODE_TRAY_ONLY);
+    float y = compact ? 56.0f : 66.0f;
+    float theme_h = compact ? 54.0f : 62.0f;
+    s.rc_theme_row = MakeRect(card_l + 4.0f, y + (compact ? 2.0f : 4.0f), card_r - 4.0f, y + theme_h - 2.0f);
+    float tr_l = s.rc_theme_row.left + 8.0f;
+    float tr_r = s.rc_theme_row.right - 8.0f;
+    float tr_t = s.rc_theme_row.top + (compact ? 20.0f : 24.0f);
+    float tr_b = s.rc_theme_row.bottom - (compact ? 2.0f : 3.0f);
+    s.rc_theme_track = MakeRect(tr_l, tr_t, tr_r, tr_b);
+    float inner_seg_w = (tr_r - tr_l - 4.0f) / 3.0f;
+    for (int i = 0; i < 3; ++i) {
+        float sx0 = tr_l + 2.0f + inner_seg_w * static_cast<float>(i);
+        s.rc_theme_seg[i] = MakeRect(sx0, tr_t + 2.0f, sx0 + inner_seg_w, tr_b - 2.0f);
+    }
 
-    s.rc_autostart    = MakeRect(card_l + 4.0f, y + 4.0f, card_r - 4.0f, y + row_h - 2.0f);
-    s.rc_auto_update  = MakeRect(card_l + 4.0f, y + row_h + 2.0f, card_r - 4.0f, mode_y - 2.0f);
-    s.rc_display_mode = MakeRect(card_l + 4.0f, mode_y + 2.0f, card_r - 4.0f, mode_y + 48.0f);
+    float gen_y = y + theme_h;
+    float row_h = compact ? 44.0f : 52.0f;
+    float mode_y = gen_y + row_h * 2.0f;
+    float dd_h = compact ? 40.0f : 46.0f;
+
+    s.rc_autostart    = MakeRect(card_l + 4.0f, gen_y + 2.0f, card_r - 4.0f, gen_y + row_h - 2.0f);
+    s.rc_auto_update  = MakeRect(card_l + 4.0f, gen_y + row_h + 2.0f, card_r - 4.0f, mode_y - 2.0f);
+    s.rc_display_mode = MakeRect(card_l + 4.0f, mode_y + 2.0f, card_r - 4.0f, mode_y + 2.0f + dd_h);
 
     if (show_monitor) {
-        float mon_y = mode_y + 50.0f;
-        s.rc_taskbar_monitor = MakeRect(card_l + 4.0f, mon_y + 2.0f, card_r - 4.0f, mon_y + 48.0f);
-        s.rc_gen_card        = MakeRect(card_l, y, card_r, mon_y + 92.0f);
+        float mon_y = mode_y + (compact ? 44.0f : 50.0f);
+        s.rc_taskbar_monitor = MakeRect(card_l + 4.0f, mon_y + 2.0f, card_r - 4.0f, mon_y + 2.0f + dd_h);
+        s.rc_gen_card        = MakeRect(card_l, y, card_r, mon_y + (compact ? 74.0f : 92.0f));
     } else {
         s.rc_taskbar_monitor = {};
-        s.rc_gen_card        = MakeRect(card_l, y, card_r, mode_y + 52.0f);
+        s.rc_gen_card        = MakeRect(card_l, y, card_r, mode_y + dd_h + 4.0f);
     }
-    y = s.rc_gen_card.bottom + 32.0f;
+    y = s.rc_gen_card.bottom + (compact ? 22.0f : 32.0f);
 
     /* 3 rows x 2 columns language selector grid inside its own rounded card */
-    float cell_pad = 7.0f;
+    float cell_pad = compact ? 5.0f : 7.0f;
     float col_gap = 6.0f;
-    float row_gap = 6.0f;
-    float cell_h = 30.0f;
+    float row_gap = compact ? 4.0f : 6.0f;
+    float cell_h = compact ? 25.0f : 30.0f;
     float inner_w = (card_r - card_l) - cell_pad * 2.0f;
     float cell_w = (inner_w - col_gap) / 2.0f;
     float card_h = cell_pad * 2.0f + cell_h * 3.0f + row_gap * 2.0f;
@@ -133,7 +167,7 @@ static void LayoutSettings(SettingsState &s) {
         s.rc_lang[i] = MakeRect(x0, y0, x0 + cell_w, y0 + cell_h);
     }
 
-    s.logical_h = y + card_h + 16.0f;
+    s.logical_h = y + card_h + (compact ? 10.0f : 16.0f);
 }
 
 static bool EnsureSettingsResources(SettingsState &s) {
@@ -772,6 +806,83 @@ static void DrawSettingsSlidersGlyph(
     rt->DrawEllipse(MakeEllipse(kx2, y2, kr, kr), brush, 1.35f);
 }
 
+static void DrawThemeSegGlyph(
+    ID2D1Factory *factory,
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush *b,
+    ID2D1StrokeStyle *stroke,
+    int idx,
+    float cx, float cy,
+    float tb
+) {
+    if (idx == 0) {
+        /* Auto: crisp contrast half-filled circle */
+        float r = 4.6f;
+        rt->DrawEllipse(MakeEllipse(cx, cy, r, r), b, 1.2f);
+        if (factory) {
+            ComPtr<ID2D1PathGeometry> geo;
+            if (SUCCEEDED(factory->CreatePathGeometry(geo.Put()))) {
+                ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(geo->Open(sink.Put()))) {
+                    sink->BeginFigure(MakePt(cx, cy - r), D2D1_FIGURE_BEGIN_FILLED);
+                    D2D1_ARC_SEGMENT arc = {};
+                    arc.point = MakePt(cx, cy + r);
+                    arc.size = { r, r };
+                    arc.sweepDirection = D2D1_SWEEP_DIRECTION_CLOCKWISE;
+                    arc.arcSize = D2D1_ARC_SIZE_SMALL;
+                    sink->AddArc(arc);
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink->Close();
+                    rt->FillGeometry(geo.Get(), b);
+                }
+            }
+        }
+    } else if (idx == 1) {
+        /* Light: mini sun with gently rotating rays */
+        float rot_rad = (1.0f - tb) * 0.44f;
+        rt->DrawEllipse(MakeEllipse(cx, cy, 2.35f, 2.35f), b, 1.15f);
+        for (int k = 0; k < 8; ++k) {
+            float a = rot_rad + static_cast<float>(k) * (3.14159265f * 0.25f);
+            float ca = cosf(a), sa = sinf(a);
+            rt->DrawLine(
+                MakePt(cx + ca * 3.7f, cy + sa * 3.7f),
+                MakePt(cx + ca * 5.1f, cy + sa * 5.1f),
+                b, 1.1f, stroke
+            );
+        }
+    } else if (factory) {
+        /* Dark: tilted crescent moon + subtle star glint */
+        D2D1_MATRIX_3X2_F prev_xf = {};
+        rt->GetTransform(&prev_xf);
+        float tilt_deg = LerpF(-18.0f, 0.0f, tb);
+        rt->SetTransform(MatrixRotation(tilt_deg, cx, cy));
+        ComPtr<ID2D1PathGeometry> moon;
+        if (SUCCEEDED(factory->CreatePathGeometry(moon.Put()))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(moon->Open(sink.Put()))) {
+                sink->BeginFigure(MakePt(cx + 0.6f, cy - 4.7f), D2D1_FIGURE_BEGIN_FILLED);
+                D2D1_ARC_SEGMENT outer_arc = {};
+                outer_arc.point = MakePt(cx + 3.9f, cy + 2.9f);
+                outer_arc.size = { 4.8f, 4.8f };
+                outer_arc.sweepDirection = D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE;
+                outer_arc.arcSize = D2D1_ARC_SIZE_LARGE;
+                sink->AddArc(outer_arc);
+                D2D1_ARC_SEGMENT inner_arc = {};
+                inner_arc.point = MakePt(cx + 0.6f, cy - 4.7f);
+                inner_arc.size = { 3.7f, 3.7f };
+                inner_arc.sweepDirection = D2D1_SWEEP_DIRECTION_CLOCKWISE;
+                inner_arc.arcSize = D2D1_ARC_SIZE_SMALL;
+                sink->AddArc(inner_arc);
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                rt->FillGeometry(moon.Get(), b);
+            }
+        }
+        rt->FillEllipse(MakeEllipse(cx + 3.2f, cy - 2.3f, 0.85f, 0.85f), b);
+        rt->SetTransform(prev_xf);
+    }
+}
+
 static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
     if (!target_dc || !s.hwnd || !EnsureSettingsResources(s)) return;
 
@@ -791,8 +902,8 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
     HGDIOBJ old_bmp = SelectObject(mem_dc, bmp);
 
     const UiState &st = GetState();
-    bool dk = st.is_dark;
-    ThemePalette pal = GetThemePalette(dk);
+    float tb = ClampF(s.theme_blend, 0.0f, 1.0f);
+    ThemePalette pal = LerpThemePalette(GetThemePalette(false), GetThemePalette(true), tb);
     ID2D1DCRenderTarget *rt = s.rt.Get();
 
     if (SUCCEEDED(rt->BindDC(mem_dc, &crc))) {
@@ -801,12 +912,12 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
         rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         ApplyCrispTextRenderingParams(s.dwrite.Get(), rt);
 
-        D2D1_COLOR_F bg_col   = dk ? HexColor(0x1C1C20, 1.0f) : HexColor(0xF3F4F7, 1.0f);
-        D2D1_COLOR_F card_col = dk ? MakeColor(1, 1, 1, 0.055f) : HexColor(0xFFFFFF, 1.0f);
-        D2D1_COLOR_F card_bd  = dk ? MakeColor(1, 1, 1, 0.095f) : MakeColor(0, 0, 0, 0.068f);
-        D2D1_COLOR_F row_hov  = dk ? MakeColor(1, 1, 1, 0.075f) : MakeColor(0, 0, 0, 0.045f);
-        D2D1_COLOR_F div_col  = dk ? MakeColor(1, 1, 1, 0.085f) : MakeColor(0, 0, 0, 0.065f);
-        D2D1_COLOR_F accent   = dk ? HexColor(0x30D158, 1.0f) : HexColor(0x28B857, 1.0f);
+        D2D1_COLOR_F bg_col   = LerpColorS(HexColor(0xF3F4F7, 1.0f), HexColor(0x1C1C20, 1.0f), tb);
+        D2D1_COLOR_F card_col = LerpColorS(HexColor(0xFFFFFF, 1.0f), MakeColor(1, 1, 1, 0.055f), tb);
+        D2D1_COLOR_F card_bd  = LerpColorS(MakeColor(0, 0, 0, 0.068f), MakeColor(1, 1, 1, 0.095f), tb);
+        D2D1_COLOR_F row_hov  = LerpColorS(MakeColor(0, 0, 0, 0.045f), MakeColor(1, 1, 1, 0.075f), tb);
+        D2D1_COLOR_F div_col  = LerpColorS(MakeColor(0, 0, 0, 0.065f), MakeColor(1, 1, 1, 0.085f), tb);
+        D2D1_COLOR_F accent   = LerpColorS(HexColor(0x28B857, 1.0f), HexColor(0x30D158, 1.0f), tb);
 
         rt->Clear(bg_col);
 
@@ -814,32 +925,35 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
         rt->CreateSolidColorBrush(pal.text_primary, b.Put());
         if (b) {
             /* Outer window border & subtle top specular */
-            b->SetColor(dk ? MakeColor(1, 1, 1, 0.11f) : MakeColor(0, 0, 0, 0.085f));
+            b->SetColor(LerpColorS(MakeColor(0, 0, 0, 0.085f), MakeColor(1, 1, 1, 0.11f), tb));
             rt->DrawRoundedRectangle(
                 MakeRoundedRect(MakeRect(0.5f, 0.5f, s.logical_w - 0.5f, s.logical_h - 0.5f), 7.5f, 7.5f),
                 b.Get(), 1.0f
             );
-            b->SetColor(dk ? MakeColor(1, 1, 1, 0.055f) : MakeColor(1, 1, 1, 0.90f));
+            b->SetColor(LerpColorS(MakeColor(1, 1, 1, 0.90f), MakeColor(1, 1, 1, 0.055f), tb));
             rt->DrawLine(MakePt(10.0f, 1.5f), MakePt(s.logical_w - 10.0f, 1.5f), b.Get(), 1.0f);
 
             /* Header title + horizontal sliders icon */
+            float hcy = (s.rc_header.top + s.rc_header.bottom) * 0.5f;
             b->SetColor(accent);
-            DrawSettingsSlidersGlyph(rt, b.Get(), s.round_stroke.Get(), 22.0f, 24.0f, 5.8f);
+            DrawSettingsSlidersGlyph(rt, b.Get(), s.round_stroke.Get(), 22.0f, hcy + 1.0f, 5.8f);
             b->SetColor(pal.text_primary);
             const wchar_t *hdr_txt = Tr(STR_SETTINGS);
             rt->DrawText(hdr_txt, static_cast<UINT32>(wcslen(hdr_txt)), s.fmt_title.Get(),
-                         MakeRect(34.0f, 10.0f, s.rc_close.left - 8.0f, 38.0f), b.Get());
+                         MakeRect(34.0f, s.rc_header.top + 4.0f, s.rc_close.left - 8.0f, s.rc_header.bottom - 2.0f), b.Get());
 
             /* Top-right close 'X' button */
             {
                 float ccx = (s.rc_close.left + s.rc_close.right) * 0.5f;
                 float ccy = (s.rc_close.top + s.rc_close.bottom) * 0.5f;
                 if (s.close_ht > 0.004f) {
-                    b->SetColor(dk ? MakeColor(1, 1, 1, 0.095f * s.close_ht) : MakeColor(0, 0, 0, 0.060f * s.close_ht));
+                    D2D1_COLOR_F c_hov = LerpColorS(MakeColor(0, 0, 0, 0.060f), MakeColor(1, 1, 1, 0.095f), tb);
+                    c_hov.a *= s.close_ht;
+                    b->SetColor(c_hov);
                     rt->FillEllipse(MakeEllipse(ccx, ccy, 12.0f, 12.0f), b.Get());
                 }
-                D2D1_COLOR_F base_ink = dk ? HexColor(0x9898A2, 0.85f) : HexColor(0x6E6E78, 0.85f);
-                D2D1_COLOR_F hov_ink  = dk ? HexColor(0xF5F5F7, 1.0f)  : HexColor(0x1C1C1E, 1.0f);
+                D2D1_COLOR_F base_ink = LerpColorS(HexColor(0x6E6E78, 0.85f), HexColor(0x9898A2, 0.85f), tb);
+                D2D1_COLOR_F hov_ink  = LerpColorS(HexColor(0x1C1C1E, 1.0f),  HexColor(0xF5F5F7, 1.0f), tb);
                 b->SetColor(LerpColorS(base_ink, hov_ink, s.close_ht));
                 float d = 4.1f;
                 rt->DrawLine(MakePt(ccx - d, ccy - d), MakePt(ccx + d, ccy + d), b.Get(), 1.35f, s.round_stroke.Get());
@@ -850,12 +964,12 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             b->SetColor(pal.text_secondary);
             const wchar_t *sec1 = Tr(STR_SETTINGS_GENERAL);
             rt->DrawText(sec1, static_cast<UINT32>(wcslen(sec1)), s.fmt_sec.Get(),
-                         MakeRect(18.0f, 46.0f, s.logical_w - 18.0f, 64.0f), b.Get());
+                         MakeRect(18.0f, s.rc_header.bottom, s.logical_w - 18.0f, s.rc_gen_card.top - 2.0f), b.Get());
 
             auto draw_card = [&](const D2D1_RECT_F &rc) {
-                if (!dk) {
+                if (tb < 0.99f) {
                     D2D1_RECT_F sh = MakeRect(rc.left, rc.top + 1.0f, rc.right, rc.bottom + 1.0f);
-                    b->SetColor(MakeColor(0, 0, 0, 0.032f));
+                    b->SetColor(MakeColor(0, 0, 0, 0.032f * (1.0f - tb)));
                     rt->FillRoundedRectangle(MakeRoundedRect(sh, 10.0f, 10.0f), b.Get());
                 }
                 b->SetColor(card_col);
@@ -868,17 +982,117 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             };
             draw_card(s.rc_gen_card);
 
+            /* Theme Switcher Row (Auto / Light / Dark) with silky sliding pill thumb & color crossfade */
+            {
+                const wchar_t *th_lbl = Tr(STR_THEME_MODE);
+                b->SetColor(pal.text_primary);
+                rt->DrawText(th_lbl, static_cast<UINT32>(wcslen(th_lbl)), s.fmt_item.Get(),
+                             MakeRect(s.rc_theme_row.left + 10.0f, s.rc_theme_row.top + 1.0f, s.rc_theme_row.right - 10.0f, s.rc_theme_track.top - 1.0f), b.Get());
+
+                D2D1_COLOR_F track_bg = LerpColorS(MakeColor(0, 0, 0, 0.055f), MakeColor(1, 1, 1, 0.068f), tb);
+                D2D1_COLOR_F track_bd = LerpColorS(MakeColor(0, 0, 0, 0.045f), MakeColor(1, 1, 1, 0.080f), tb);
+                b->SetColor(track_bg);
+                rt->FillRoundedRectangle(MakeRoundedRect(s.rc_theme_track, 8.0f, 8.0f), b.Get());
+                b->SetColor(track_bd);
+                rt->DrawRoundedRectangle(
+                    MakeRoundedRect(MakeRect(s.rc_theme_track.left + 0.5f, s.rc_theme_track.top + 0.5f, s.rc_theme_track.right - 0.5f, s.rc_theme_track.bottom - 0.5f), 7.5f, 7.5f),
+                    b.Get(), 1.0f
+                );
+
+                /* Hovered segment subtle backdrop */
+                for (int i = 0; i < 3; ++i) {
+                    int hit = SET_HIT_THEME_AUTO + i;
+                    float act = ClampF(1.0f - fabsf(s.theme_seg_pos - static_cast<float>(i)), 0.0f, 1.0f);
+                    if (s.hover_zone == hit && act < 0.35f) {
+                        b->SetColor(row_hov);
+                        rt->FillRoundedRectangle(MakeRoundedRect(s.rc_theme_seg[i], 6.5f, 6.5f), b.Get());
+                    }
+                }
+
+                /* Sliding pill thumb with tactile press squeeze */
+                float seg_w = s.rc_theme_seg[0].right - s.rc_theme_seg[0].left;
+                float thumb_l = LerpF(s.rc_theme_seg[0].left, s.rc_theme_seg[2].left, ClampF(s.theme_seg_pos * 0.5f, 0.0f, 1.0f));
+                float press_d = ClampF(s.theme_press_t, 0.0f, 1.0f) * 1.0f;
+                D2D1_RECT_F thumb_rc = MakeRect(
+                    thumb_l + press_d,
+                    s.rc_theme_seg[0].top + press_d * 0.6f,
+                    thumb_l + seg_w - press_d,
+                    s.rc_theme_seg[0].bottom - press_d * 0.6f
+                );
+                if (tb < 0.99f) {
+                    b->SetColor(MakeColor(0, 0, 0, 0.075f * (1.0f - tb)));
+                    rt->FillRoundedRectangle(MakeRoundedRect(MakeRect(thumb_rc.left, thumb_rc.top + 1.0f, thumb_rc.right, thumb_rc.bottom + 1.0f), 6.5f, 6.5f), b.Get());
+                }
+                b->SetColor(LerpColorS(HexColor(0xFFFFFF, 0.99f), MakeColor(1, 1, 1, 0.155f), tb));
+                rt->FillRoundedRectangle(MakeRoundedRect(thumb_rc, 6.5f, 6.5f), b.Get());
+                b->SetColor(LerpColorS(MakeColor(0, 0, 0, 0.06f), MakeColor(1, 1, 1, 0.14f), tb));
+                rt->DrawRoundedRectangle(
+                    MakeRoundedRect(MakeRect(thumb_rc.left + 0.5f, thumb_rc.top + 0.5f, thumb_rc.right - 0.5f, thumb_rc.bottom - 0.5f), 6.0f, 6.0f),
+                    b.Get(), 1.0f
+                );
+                if (s.focused_hit >= SET_HIT_THEME_AUTO && s.focused_hit <= SET_HIT_THEME_DARK) {
+                    int fi = s.focused_hit - SET_HIT_THEME_AUTO;
+                    const D2D1_RECT_F &fr = s.rc_theme_seg[fi];
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, 0.85f));
+                    rt->DrawRoundedRectangle(MakeRoundedRect(fr, 6.5f, 6.5f), b.Get(), 1.2f);
+                }
+
+                static const StrId kThemeLabels[3] = { STR_THEME_AUTO, STR_THEME_LIGHT, STR_THEME_DARK };
+                for (int i = 0; i < 3; ++i) {
+                    const D2D1_RECT_F &sr = s.rc_theme_seg[i];
+                    float act = ClampF(1.0f - fabsf(s.theme_seg_pos - static_cast<float>(i)), 0.0f, 1.0f);
+                    bool hov = (s.hover_zone == (SET_HIT_THEME_AUTO + i));
+                    D2D1_COLOR_F ink = LerpColorS(hov ? pal.text_primary : pal.text_secondary, pal.text_primary, act);
+                    D2D1_COLOR_F glyph_col = LerpColorS(ink, accent, act * 0.42f);
+
+                    const wchar_t *txt = Tr(kThemeLabels[i]);
+                    UINT32 tlen = static_cast<UINT32>(wcslen(txt));
+                    float text_w = 24.0f;
+                    ComPtr<IDWriteTextLayout> tlay;
+                    if (s.dwrite && SUCCEEDED(s.dwrite->CreateTextLayout(txt, tlen, s.fmt_sub.Get(), (sr.right - sr.left) - 18.0f, sr.bottom - sr.top, tlay.Put()))) {
+                        DWRITE_TEXT_METRICS tm = {};
+                        if (SUCCEEDED(tlay->GetMetrics(&tm))) {
+                            text_w = tm.widthIncludingTrailingWhitespace;
+                        }
+                        tlay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    }
+                    float glyph_w = 10.0f;
+                    float gap = 4.0f;
+                    float total_w = glyph_w + gap + text_w;
+                    float scx = (sr.left + sr.right) * 0.5f;
+                    float scy = (sr.top + sr.bottom) * 0.5f;
+                    float start_x = scx - total_w * 0.5f;
+                    if (start_x < sr.left + 4.0f) start_x = sr.left + 4.0f;
+
+                    b->SetColor(glyph_col);
+                    DrawThemeSegGlyph(s.d2d_factory.Get(), rt, b.Get(), s.round_stroke.Get(), i, start_x + 5.0f, scy, tb);
+
+                    b->SetColor(ink);
+                    if (tlay) {
+                        rt->DrawTextLayout(MakePt(start_x + glyph_w + gap, sr.top), tlay.Get(), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    } else {
+                        rt->DrawText(txt, tlen, s.fmt_sub.Get(), MakeRect(start_x + glyph_w + gap, sr.top, sr.right - 2.0f, sr.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
+
+                float top_div = (s.rc_theme_row.bottom + s.rc_autostart.top) * 0.5f;
+                b->SetColor(div_col);
+                rt->DrawLine(MakePt(s.rc_gen_card.left + 12.0f, top_div), MakePt(s.rc_gen_card.right - 12.0f, top_div), b.Get(), 1.0f);
+            }
+
             auto draw_switch_row = [&](const D2D1_RECT_F &r, int hit, const wchar_t *title, const wchar_t *desc, float pos) {
                 if (s.hover_zone == hit) {
                     b->SetColor(row_hov);
                     rt->FillRoundedRectangle(MakeRoundedRect(r, 7.5f, 7.5f), b.Get());
                 }
+                float title_t = ((r.bottom - r.top) >= 44.0f) ? (r.top + 6.0f) : (r.top + 3.0f);
+                float desc_t  = ((r.bottom - r.top) >= 44.0f) ? (r.top + 24.0f) : (r.top + 20.0f);
                 b->SetColor(pal.text_primary);
                 rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
-                             MakeRect(r.left + 10.0f, r.top + 6.0f, r.right - 50.0f, r.top + 25.0f), b.Get());
+                             MakeRect(r.left + 10.0f, title_t, r.right - 50.0f, title_t + 19.0f), b.Get());
                 b->SetColor(pal.text_muted);
                 rt->DrawText(desc, static_cast<UINT32>(wcslen(desc)), s.fmt_sub.Get(),
-                             MakeRect(r.left + 10.0f, r.top + 24.0f, r.right - 50.0f, r.bottom - 5.0f), b.Get());
+                             MakeRect(r.left + 10.0f, desc_t, r.right - 50.0f, r.bottom - 2.0f), b.Get());
 
                 float ap = ClampF(pos, 0.0f, 1.0f);
                 float sw_w = 34.0f, sw_h = 19.0f;
@@ -886,7 +1100,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 float sw_l = sw_r - sw_w;
                 float sw_cy = (r.top + r.bottom) * 0.5f;
                 D2D1_RECT_F sw_rc = MakeRect(sw_l, sw_cy - sw_h * 0.5f, sw_r, sw_cy + sw_h * 0.5f);
-                D2D1_COLOR_F off_col = dk ? MakeColor(1, 1, 1, 0.18f) : MakeColor(0, 0, 0, 0.16f);
+                D2D1_COLOR_F off_col = LerpColorS(MakeColor(0, 0, 0, 0.16f), MakeColor(1, 1, 1, 0.18f), tb);
                 b->SetColor(LerpColorS(off_col, accent, ap));
                 rt->FillRoundedRectangle(MakeRoundedRect(sw_rc, sw_h * 0.5f, sw_h * 0.5f), b.Get());
 
@@ -906,7 +1120,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 bool is_open = (s.open_dropdown_hit == hit);
                 bool is_focused = (s.focused_hit == hit);
                 if (is_open) {
-                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, dk ? 0.14f : 0.09f));
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, LerpF(0.09f, 0.14f, tb)));
                     rt->FillRoundedRectangle(MakeRoundedRect(r, 7.5f, 7.5f), b.Get());
                 } else if (s.hover_zone == hit) {
                     b->SetColor(row_hov);
@@ -919,12 +1133,14 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                         b.Get(), 1.0f
                     );
                 }
+                float dd_title_t = ((r.bottom - r.top) >= 43.0f) ? (r.top + 6.0f) : (r.top + 3.0f);
+                float dd_val_t   = ((r.bottom - r.top) >= 43.0f) ? (r.top + 24.0f) : (r.top + 20.0f);
                 b->SetColor(pal.text_primary);
                 rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
-                             MakeRect(r.left + 10.0f, r.top + 6.0f, r.right - 28.0f, r.top + 25.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                             MakeRect(r.left + 10.0f, dd_title_t, r.right - 28.0f, dd_title_t + 19.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 b->SetColor(is_open ? accent : pal.text_muted);
                 rt->DrawText(value, static_cast<UINT32>(wcslen(value)), s.fmt_sub.Get(),
-                             MakeRect(r.left + 10.0f, r.top + 24.0f, r.right - 28.0f, r.bottom - 3.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                             MakeRect(r.left + 10.0f, dd_val_t, r.right - 28.0f, r.bottom - 2.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 float arrow_x = r.right - 16.0f;
                 float arrow_y = (r.top + r.bottom) * 0.5f;
                 float dir = is_open ? -1.0f : 1.0f;
@@ -962,9 +1178,9 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             /* Section 2: Interface Language Card */
             b->SetColor(pal.text_secondary);
             const wchar_t *sec2 = Tr(STR_SETTINGS_LANGUAGE);
-            float sec2_y = s.rc_gen_card.bottom + 12.0f;
+            float sec2_y = s.rc_gen_card.bottom + (s.rc_lang_card.top - s.rc_gen_card.bottom) * 0.22f;
             rt->DrawText(sec2, static_cast<UINT32>(wcslen(sec2)), s.fmt_sec.Get(),
-                         MakeRect(18.0f, sec2_y, s.logical_w - 18.0f, sec2_y + 18.0f), b.Get());
+                         MakeRect(18.0f, sec2_y, s.logical_w - 18.0f, s.rc_lang_card.top - 2.0f), b.Get());
 
             draw_card(s.rc_lang_card);
 
@@ -975,9 +1191,9 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 const D2D1_RECT_F &lr = s.rc_lang[i];
 
                 if (active) {
-                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, dk ? 0.22f : 0.14f));
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, LerpF(0.14f, 0.22f, tb)));
                     rt->FillRoundedRectangle(MakeRoundedRect(lr, 7.5f, 7.5f), b.Get());
-                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, dk ? 0.70f : 0.62f));
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, LerpF(0.62f, 0.70f, tb)));
                     rt->DrawRoundedRectangle(
                         MakeRoundedRect(MakeRect(lr.left + 0.5f, lr.top + 0.5f, lr.right - 0.5f, lr.bottom - 0.5f), 7.0f, 7.0f),
                         b.Get(), 1.0f
@@ -986,7 +1202,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     b->SetColor(row_hov);
                     rt->FillRoundedRectangle(MakeRoundedRect(lr, 7.5f, 7.5f), b.Get());
                 } else {
-                    b->SetColor(dk ? MakeColor(1, 1, 1, 0.045f) : MakeColor(0, 0, 0, 0.032f));
+                    b->SetColor(LerpColorS(MakeColor(0, 0, 0, 0.032f), MakeColor(1, 1, 1, 0.045f), tb));
                     rt->FillRoundedRectangle(MakeRoundedRect(lr, 7.5f, 7.5f), b.Get());
                 }
 
@@ -1008,10 +1224,25 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
     DeleteDC(mem_dc);
 }
 
+static void StopSettingsAnim(SettingsState &s) {
+    if (s.anim_active && s.hwnd) {
+        KillTimer(s.hwnd, TIMER_SETTINGS_ANIM);
+        s.anim_active = false;
+    }
+    if (s.anim_period_active) {
+        timeEndPeriod(1);
+        s.anim_period_active = false;
+    }
+}
+
 static void StartSettingsAnim(SettingsState &s) {
     if (!s.hwnd || s.anim_active) return;
     QueryPerformanceCounter(&s.qpc_last);
-    SetTimer(s.hwnd, TIMER_SETTINGS_ANIM, 14, nullptr);
+    if (!s.anim_period_active) {
+        timeBeginPeriod(1);
+        s.anim_period_active = true;
+    }
+    SetTimer(s.hwnd, TIMER_SETTINGS_ANIM, 8, nullptr);
     s.anim_active = true;
 }
 
@@ -1024,30 +1255,37 @@ static void StepSettingsAnim(SettingsState &s) {
     s.qpc_last = now;
     dt = ClampF(dt, 0.001f, 0.050f);
 
-    float k = 1.0f - expf(-dt * 20.0f);
+    float k_fast = 1.0f - expf(-dt * 20.0f);
+    float k_seg  = 1.0f - expf(-dt * 18.0f);
+    float k_col  = 1.0f - expf(-dt * 13.0f);
     bool active = false;
 
-    auto step_val = [&](float &pos, float target) {
-        if (fabsf(pos - target) > 0.004f) {
+    auto step_val = [&](float &pos, float target, float k, float eps) {
+        if (fabsf(pos - target) > eps) {
             pos = LerpF(pos, target, k);
             active = true;
         } else {
             pos = target;
         }
     };
-    step_val(s.auto_pos, s.auto_target);
-    step_val(s.upd_pos, s.upd_target);
-    step_val(s.close_ht, (s.hover_zone == SET_HIT_CLOSE) ? 1.0f : 0.0f);
+    step_val(s.auto_pos, s.auto_target, k_fast, 0.004f);
+    step_val(s.upd_pos, s.upd_target, k_fast, 0.004f);
+    step_val(s.close_ht, (s.hover_zone == SET_HIT_CLOSE) ? 1.0f : 0.0f, k_fast, 0.004f);
+    step_val(s.theme_seg_pos, s.theme_seg_target, k_seg, 0.002f);
+    step_val(s.theme_blend, s.theme_blend_target, k_col, 0.002f);
+    step_val(s.theme_press_t, 0.0f, k_fast, 0.004f);
 
     RepaintSettings(s);
-    if (!active && s.anim_active && s.hwnd) {
-        KillTimer(s.hwnd, TIMER_SETTINGS_ANIM);
-        s.anim_active = false;
+    if (!active) {
+        StopSettingsAnim(s);
     }
 }
 
 static int HitTestSettings(const SettingsState &s, float dx, float dy) {
     if (PtInS(s.rc_close, dx, dy)) return SET_HIT_CLOSE;
+    for (int i = 0; i < 3; ++i) {
+        if (PtInS(s.rc_theme_seg[i], dx, dy)) return SET_HIT_THEME_AUTO + i;
+    }
     if (PtInS(s.rc_autostart, dx, dy)) return SET_HIT_AUTOSTART;
     if (PtInS(s.rc_auto_update, dx, dy)) return SET_HIT_AUTO_UPDATE;
     if (PtInS(s.rc_display_mode, dx, dy)) return SET_HIT_DISPLAY_MODE;
@@ -1056,6 +1294,19 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
         if (PtInS(s.rc_lang[i], dx, dy)) return SET_HIT_LANG_0 + i;
     }
     return SET_HIT_NONE;
+}
+
+static void ApplySettingsThemeSelection(SettingsState &s, ThemeMode mode) {
+    ActionSetThemeMode(mode);
+    const UiState &st = GetState();
+    s.theme_seg_target = static_cast<float>(st.theme_mode);
+    s.theme_blend_target = st.is_dark ? 1.0f : 0.0f;
+    s.theme_press_t = 1.0f;
+    if (s.hwnd) {
+        BOOL dark_val = st.is_dark ? TRUE : FALSE;
+        DwmSetWindowAttribute(s.hwnd, 20, &dark_val, sizeof(dark_val));
+    }
+    StartSettingsAnim(s);
 }
 
 static void DismissSettings(SettingsState &s) {
@@ -1145,6 +1396,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 int hz = HitTestSettings(*s, dx, dy);
                 if (hz == SET_HIT_CLOSE) {
                     DismissSettings(*s);
+                } else if (hz >= SET_HIT_THEME_AUTO && hz <= SET_HIT_THEME_DARK) {
+                    ApplySettingsThemeSelection(*s, static_cast<ThemeMode>(hz - SET_HIT_THEME_AUTO));
                 } else if (hz == SET_HIT_AUTOSTART) {
                     ActionToggleAutostart();
                     const UiState &st = GetState();
@@ -1174,6 +1427,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (s && wp == VK_TAB) {
                 bool has_mon = (GetState().display_mode != DISPLAY_MODE_TRAY_ONLY);
                 if (s->focused_hit == SET_HIT_NONE) {
+                    s->focused_hit = SET_HIT_THEME_AUTO + static_cast<int>(GetState().theme_mode);
+                } else if (s->focused_hit >= SET_HIT_THEME_AUTO && s->focused_hit <= SET_HIT_THEME_DARK) {
                     s->focused_hit = SET_HIT_DISPLAY_MODE;
                 } else if (s->focused_hit == SET_HIT_DISPLAY_MODE && has_mon) {
                     s->focused_hit = SET_HIT_TASKBAR_MONITOR;
@@ -1183,7 +1438,19 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 RepaintSettings(*s);
                 return 0;
             }
+            if (s && (wp == VK_LEFT || wp == VK_RIGHT) &&
+                s->focused_hit >= SET_HIT_THEME_AUTO && s->focused_hit <= SET_HIT_THEME_DARK) {
+                int idx = s->focused_hit - SET_HIT_THEME_AUTO + ((wp == VK_RIGHT) ? 1 : 2);
+                idx %= 3;
+                s->focused_hit = SET_HIT_THEME_AUTO + idx;
+                ApplySettingsThemeSelection(*s, static_cast<ThemeMode>(idx));
+                return 0;
+            }
             if (s && (wp == VK_RETURN || wp == VK_SPACE)) {
+                if (s->focused_hit >= SET_HIT_THEME_AUTO && s->focused_hit <= SET_HIT_THEME_DARK) {
+                    ApplySettingsThemeSelection(*s, static_cast<ThemeMode>(s->focused_hit - SET_HIT_THEME_AUTO));
+                    return 0;
+                }
                 if (s->focused_hit == SET_HIT_DISPLAY_MODE) {
                     ShowDisplayModeDropdown(*s);
                     return 0;
@@ -1217,6 +1484,19 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_ERASEBKGND:
             return 1;
+
+        case WM_SETTINGCHANGE:
+            if (s && lp && wcscmp(reinterpret_cast<const wchar_t *>(lp), L"ImmersiveColorSet") == 0) {
+                if (GetState().theme_mode == THEME_MODE_SYSTEM) {
+                    ActionSetThemeMode(THEME_MODE_SYSTEM);
+                    const UiState &cur_st = GetState();
+                    s->theme_blend_target = cur_st.is_dark ? 1.0f : 0.0f;
+                    BOOL dark_val = cur_st.is_dark ? TRUE : FALSE;
+                    DwmSetWindowAttribute(hwnd, 20, &dark_val, sizeof(dark_val));
+                    StartSettingsAnim(*s);
+                }
+            }
+            return 0;
 
         case WM_CLOSE:
             if (s) DismissSettings(*s);
@@ -1253,21 +1533,34 @@ bool ShowSettingsDialog(HWND owner) {
     bool auto_on = (st.ops.get_autostart && st.ops.get_autostart(st.backend_ctx) != 0);
     s.auto_pos = s.auto_target = auto_on ? 1.0f : 0.0f;
     s.upd_pos = s.upd_target = st.auto_check_updates ? 1.0f : 0.0f;
-    LayoutSettings(s);
+    s.theme_seg_pos = s.theme_seg_target = static_cast<float>(st.theme_mode);
+    s.theme_blend = s.theme_blend_target = st.is_dark ? 1.0f : 0.0f;
 
     float scale = static_cast<float>(s.dpi) / 96.0f;
-    int px_w = static_cast<int>(ceilf(s.logical_w * scale));
-    int px_h = static_cast<int>(ceilf(s.logical_h * scale));
     int margin = static_cast<int>(ceilf(8.0f * scale));
 
     MONITORINFO mi = {};
     mi.cbSize = sizeof(mi);
     RECT anchor_rc = {};
-    int x = 0, y = 0;
-
-    if (owner && IsWindowVisible(owner) && GetWindowRect(owner, &anchor_rc)) {
+    bool has_owner_rc = (owner && IsWindowVisible(owner) && GetWindowRect(owner, &anchor_rc));
+    if (has_owner_rc) {
         HMONITOR mon = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(mon, &mi);
+    } else {
+        POINT cur = {};
+        GetCursorPos(&cur);
+        HMONITOR mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(mon, &mi);
+    }
+
+    float max_logical_h = (static_cast<float>(mi.rcWork.bottom - mi.rcWork.top) - static_cast<float>(margin * 2)) / scale;
+    LayoutSettings(s, max_logical_h);
+
+    int px_w = static_cast<int>(ceilf(s.logical_w * scale));
+    int px_h = static_cast<int>(ceilf(s.logical_h * scale));
+    int x = 0, y = 0;
+
+    if (has_owner_rc) {
         /* Open beside the menu so language switches visibly update the menu/panel live. */
         if (anchor_rc.left - margin - px_w >= mi.rcWork.left + margin) {
             x = anchor_rc.left - margin - px_w;
@@ -1277,18 +1570,14 @@ bool ShowSettingsDialog(HWND owner) {
             x = (anchor_rc.left + anchor_rc.right - px_w) / 2;
         }
         y = anchor_rc.bottom - px_h;
-        if (y + px_h > mi.rcWork.bottom - margin) y = mi.rcWork.bottom - margin - px_h;
-        if (y < mi.rcWork.top + margin) y = mi.rcWork.top + margin;
-        if (x + px_w > mi.rcWork.right - margin) x = mi.rcWork.right - margin - px_w;
-        if (x < mi.rcWork.left + margin) x = mi.rcWork.left + margin;
     } else {
-        POINT cur = {};
-        GetCursorPos(&cur);
-        HMONITOR mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(mon, &mi);
         x = (mi.rcWork.left + mi.rcWork.right - px_w) / 2;
         y = (mi.rcWork.top + mi.rcWork.bottom - px_h) / 2;
     }
+    if (y + px_h > mi.rcWork.bottom - margin) y = mi.rcWork.bottom - margin - px_h;
+    if (y < mi.rcWork.top + margin) y = mi.rcWork.top + margin;
+    if (x + px_w > mi.rcWork.right - margin) x = mi.rcWork.right - margin - px_w;
+    if (x < mi.rcWork.left + margin) x = mi.rcWork.left + margin;
 
     HWND hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -1336,10 +1625,7 @@ bool ShowSettingsDialog(HWND owner) {
         quit_wp = msg.wParam;
     }
 
-    if (s.anim_active) {
-        KillTimer(hwnd, TIMER_SETTINGS_ANIM);
-        s.anim_active = false;
-    }
+    StopSettingsAnim(s);
     s.rt.Reset();
     s.round_stroke.Reset();
     s.fmt_pill.Reset();

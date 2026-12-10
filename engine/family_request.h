@@ -91,7 +91,9 @@ int octans_proto_parse_atk_phantom_charging(const uint8_t *buf, size_t len, octa
 void octans_proto_build_atk_52840(uint8_t out17[17]);
 int octans_proto_parse_atk_52840(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_atk_mouseinfo(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_atk_mouseinfo_ex(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 int octans_proto_parse_atk_holtek(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_atk_holtek_ex(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 
 void octans_proto_build_rog_1207(uint8_t report_id, uint8_t out_buf[65], size_t *out_len);
 void octans_proto_build_rog_kb(uint8_t report_id, uint8_t *out_buf, size_t len);

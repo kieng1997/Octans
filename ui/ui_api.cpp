@@ -57,6 +57,18 @@ static_assert(ResolveDisplayModeConfig(0, true) == DISPLAY_MODE_TRAY_ONLY);
 static_assert(ResolveDisplayModeConfig(1, true) == DISPLAY_MODE_TASKBAR_ONLY);
 static_assert(ResolveDisplayModeConfig(2, false) == DISPLAY_MODE_BOTH);
 
+static constexpr ThemeMode ResolveThemeModeConfig(int raw_mode) {
+    if (raw_mode == static_cast<int>(THEME_MODE_LIGHT)) return THEME_MODE_LIGHT;
+    if (raw_mode == static_cast<int>(THEME_MODE_DARK))  return THEME_MODE_DARK;
+    return THEME_MODE_SYSTEM;
+}
+
+static bool ResolveEffectiveDarkMode(ThemeMode mode) {
+    if (mode == THEME_MODE_LIGHT) return false;
+    if (mode == THEME_MODE_DARK)  return true;
+    return DetectSystemDarkMode();
+}
+
 static void EnsureDefaultTaskbarDisplay(wchar_t (&display)[CCHDEVICENAME]) {
     if (display[0]) return;
     HMONITOR primary = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
@@ -104,6 +116,8 @@ static void LoadUiConfig() {
     g_state.custom_panel_y = _wtoi(pos_w);
 
     g_state.auto_check_updates = (GetPrivateProfileIntW(L"UI", L"AutoCheckUpdates", 0, ini) != 0);
+    g_state.theme_mode = ResolveThemeModeConfig(static_cast<int>(GetPrivateProfileIntW(L"UI", L"ThemeMode", 0, ini)));
+    g_state.is_dark = ResolveEffectiveDarkMode(g_state.theme_mode);
     GetPrivateProfileStringW(L"UI", L"TaskbarDisplay", L"", g_state.taskbar_display, CCHDEVICENAME, ini);
     int raw_disp_mode = static_cast<int>(GetPrivateProfileIntW(L"UI", L"DisplayMode", -1, ini));
     g_state.display_mode = ResolveDisplayModeConfig(raw_disp_mode, g_state.taskbar_display[0] != L'\0');
@@ -325,6 +339,8 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"PanelPosY", buf, ini);
 
     WritePrivateProfileStringW(L"UI", L"AutoCheckUpdates", g_state.auto_check_updates ? L"1" : L"0", ini);
+    _snwprintf(buf, 31, L"%d", static_cast<int>(g_state.theme_mode));
+    WritePrivateProfileStringW(L"UI", L"ThemeMode", buf, ini);
     _snwprintf(buf, 31, L"%d", static_cast<int>(g_state.display_mode));
     WritePrivateProfileStringW(L"UI", L"DisplayMode", buf, ini);
     WritePrivateProfileStringW(L"UI", L"TaskbarDisplay", g_state.taskbar_display, ini);
@@ -1271,6 +1287,26 @@ void ActionToggleAutoCheckUpdates() {
     }
 }
 
+void ActionSetThemeMode(ThemeMode mode) {
+    mode = ResolveThemeModeConfig(static_cast<int>(mode));
+    bool mode_changed = (g_state.theme_mode != mode);
+    g_state.theme_mode = mode;
+    if (mode_changed) {
+        SaveUiConfig();
+    }
+    bool dark = ResolveEffectiveDarkMode(mode);
+    if (dark != g_state.is_dark) {
+        g_state.is_dark = dark;
+        PanelOnThemeChanged(dark);
+        if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
+            BOOL dark_val = dark ? TRUE : FALSE;
+            DwmSetWindowAttribute(g_state.active_menu_hwnd, 20, &dark_val, sizeof(dark_val));
+            InvalidateRect(g_state.active_menu_hwnd, nullptr, FALSE);
+        }
+        TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+    }
+}
+
 void ActionSetDisplayMode(BatteryDisplayMode mode) {
     if (static_cast<uint8_t>(mode) > static_cast<uint8_t>(DISPLAY_MODE_BOTH)) {
         mode = DISPLAY_MODE_TRAY_ONLY;
@@ -1611,9 +1647,11 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_APP_THEME_CHANGED: {
-            bool dark = (wp != 0);
-            g_state.is_dark = dark;
-            PanelOnThemeChanged(dark);
+            if (g_state.theme_mode == THEME_MODE_SYSTEM) {
+                bool dark = (wp != 0);
+                g_state.is_dark = dark;
+                PanelOnThemeChanged(dark);
+            }
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
             return 0;
         }
@@ -1645,9 +1683,11 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_SETTINGCHANGE: {
             if (lp && wcscmp(reinterpret_cast<const wchar_t *>(lp), L"ImmersiveColorSet") == 0) {
-                bool dark = DetectSystemDarkMode();
-                g_state.is_dark = dark;
-                PanelOnThemeChanged(dark);
+                if (g_state.theme_mode == THEME_MODE_SYSTEM) {
+                    bool dark = DetectSystemDarkMode();
+                    g_state.is_dark = dark;
+                    PanelOnThemeChanged(dark);
+                }
             } else if (wp != SPI_SETWORKAREA || g_state.display_mode == DISPLAY_MODE_TRAY_ONLY || !g_state.taskbar_display[0]) {
                 return 0;
             }
@@ -1696,6 +1736,7 @@ extern "C" int octans_ui_init_with_background_refresh(const octans_backend_ops_t
     }
     st.request_background_refresh = request_background_refresh ? request_background_refresh : st.ops.request_refresh;
     st.backend_ctx = backend_ctx;
+    st.theme_mode = THEME_MODE_SYSTEM;
     st.is_dark = DetectSystemDarkMode();
     st.tray_style = TRAY_STYLE_OCTANS;
     st.language = DetectSystemLanguage();
@@ -1874,8 +1915,10 @@ extern "C" void octans_ui_on_theme_changed(int is_dark_mode) {
     if (!st.initialized) return;
 
     if (GetCurrentThreadId() == st.ui_thread_id) {
-        st.is_dark = (is_dark_mode != 0);
-        PanelOnThemeChanged(st.is_dark);
+        if (st.theme_mode == THEME_MODE_SYSTEM) {
+            st.is_dark = (is_dark_mode != 0);
+            PanelOnThemeChanged(st.is_dark);
+        }
         TraySyncAll(st.devices, st.device_count, st.pinned_ids, st.pinned_count, st.tray_style, st.tray_scale);
     } else if (st.host_hwnd) {
         PostMessageW(st.host_hwnd, WM_APP_THEME_CHANGED, is_dark_mode ? 1 : 0, 0);

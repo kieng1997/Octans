@@ -388,7 +388,7 @@ int octans_proto_parse_atk_52840(const uint8_t *buf, size_t len, octans_proto_re
     return 1;
 }
 
-int octans_proto_parse_atk_mouseinfo(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+int octans_proto_parse_atk_mouseinfo_ex(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out) {
     if (!buf || len < 20u || !out) return 0;
     const uint8_t *r = buf;
     size_t n = len;
@@ -397,6 +397,11 @@ int octans_proto_parse_atk_mouseinfo(const uint8_t *buf, size_t len, octans_prot
         n = len - 1u;
     }
     if (n < 20u || r[0] != 0x13u || r[2] != 0x00u || r[17] > 100u) return 0;
+    if (!is_wired && r[17] == 0u && r[19] == 0u) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 1;
+    }
     out->battery_percent = (int8_t)r[17];
     out->power_state = (r[18] == 1u) ? OCTANS_PWR_FULL
                      : (r[16] == 1u ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
@@ -404,12 +409,16 @@ int octans_proto_parse_atk_mouseinfo(const uint8_t *buf, size_t len, octans_prot
     return 1;
 }
 
-int octans_proto_parse_atk_holtek(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+int octans_proto_parse_atk_mouseinfo(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    return octans_proto_parse_atk_mouseinfo_ex(buf, len, 0, out);
+}
+
+int octans_proto_parse_atk_holtek_ex(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out) {
     if (!buf || len < 10u || !out) return 0;
     const uint8_t *d = (buf[0] == 0x00u && len >= 11u && buf[1] == 0x82u) ? (buf + 1) : buf;
     size_t n = (d == buf) ? len : (len - 1u);
     if (n < 10u || d[0] != 0x82u) return 0;
-    if (d[9] == 0u) {
+    if (!is_wired && d[9] == 0u) {
         out->asleep = 1;
         out->power_state = OCTANS_PWR_SLEEPING;
         return 1;
@@ -420,6 +429,10 @@ int octans_proto_parse_atk_holtek(const uint8_t *buf, size_t len, octans_proto_r
     out->power_state = (d[8] & 0x80u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
     out->valid = 1;
     return 1;
+}
+
+int octans_proto_parse_atk_holtek(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    return octans_proto_parse_atk_holtek_ex(buf, len, 0, out);
 }
 
 /* ---- Family 7: ASUS ROG ---- */
@@ -5542,7 +5555,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
             n = len - 1u;
         }
         int clamp_over_100 = (wcscmp(out->brand, L"Valkyrie") == 0 ||
-                              wcscmp(out->brand, L"XINMENG") == 0);
+                              wcscmp(out->brand, L"XINMENG") == 0 ||
+                              (wcscmp(out->brand, L"GANSS") == 0 &&
+                               wstr_contains_ascii_nocase(out->name, "XS")));
         if (n < 4u || d[0] != 0x20u || d[1] != 0x01u || d[2] != 0x00u ||
             d[3] == 0u || (!clamp_over_100 && d[3] > 100u)) {
             return 0;
@@ -6056,7 +6071,14 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_LANGTU_20) {
         if (info->is_system_exclusive || info->usage_page < 0xFF00u) return 0;
         if (strcmp(e->brand, "GANSS") == 0) {
-            if (up == 0xFF60u) {
+            if (strstr(e->name, "XS75T") != NULL) {
+                if (info->is_bluetooth || info->interface_num != 3 ||
+                    info->input_len != 33u || info->output_len != 33u || info->feature_len != 0u ||
+                    (!wstr_contains_ascii_nocase(info->product, "XS75T") &&
+                     !wstr_contains_ascii_nocase(info->product, "XS98T"))) {
+                    return 0;
+                }
+            } else if (up == 0xFF60u) {
                 if (info->is_bluetooth || info->interface_num != 3 || info->input_len != 33u ||
                     info->output_len != 33u || info->feature_len != 0u ||
                     _wcsicmp(info->product, L"GS3108T-PRO 2.4G") != 0) return 0;
@@ -6850,6 +6872,14 @@ static int hid_query_tx_ctx(octans_hid_dev_t *dev,
            : (tx_mode == 3) ? octans_hid_write_output_intr_only(dev, req, req_len)
                             : octans_hid_write_output(dev, req, req_len);
     return rc == 0 && hid_read_matching_response(dev, tries, tms, min_len, parse, ctx, out);
+}
+
+static int parse_atk_mouseinfo_ctx(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
+    return octans_proto_parse_atk_mouseinfo_ex(buf, len, ctx ? *(const int *)ctx : 0, out);
+}
+
+static int parse_atk_holtek_ctx(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
+    return octans_proto_parse_atk_holtek_ex(buf, len, ctx ? *(const int *)ctx : 0, out);
 }
 
 static int wrap_plain_parse(const uint8_t *b, size_t l, void *c, octans_proto_reading_t *o) {
@@ -7682,6 +7712,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
 
     octans_hid_dev_t dev;
     int need_read = (e->tx != TX_FEATURE && e->variant != VAR_INDEP_IKF_V11_PRO_2) ||
+                    (e->variant == VAR_ATK_HOLTEK) ||
                     (e->variant == VAR_COMPX_B_FEATURE) ||
                     (e->variant == VAR_KB_KEYCHRON) || (e->variant == VAR_INDEP_ALIENWARE) ||
                     (e->variant == VAR_INDEP_LENOVO_VOIP || e->variant == VAR_INDEP_CHERRY_MW5500);
@@ -7774,20 +7805,34 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             octans_proto_build_atk_52840(req);
             ok = send_and_read_loop(&dev, 0, req, olen, 4, 120u, wrap_plain_parse, (void *)octans_proto_parse_atk_52840, out);
         } else if (e->variant == VAR_ATK_MOUSEINFO && dev.output_len >= 64u && dev.can_read) {
+            int is_wired = ((e->flags & PROTO_F_WIRED) != 0);
             static const uint8_t rids[3] = {11u, 8u, 6u};
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
             for (int ri = 0; ri < 3 && !ok; ++ri) {
                 memset(req, 0, olen);
                 req[0] = rids[ri];
                 req[1] = 0x13u; /* cmd 19 = MouseInfo */
-                ok = hid_query_out_parse(&dev, req, olen, 4, 160u, 20, octans_proto_parse_atk_mouseinfo, out);
+                ok = hid_query_tx_ctx(&dev, 2, req, olen, 4, 160u, 20, parse_atk_mouseinfo_ctx, &is_wired, out);
             }
-        } else if (e->variant == VAR_ATK_HOLTEK && dev.feature_len >= 8u && dev.can_read) {
-            size_t flen = dev.feature_len <= sizeof(req) ? dev.feature_len : 9u;
+        } else if (e->variant == VAR_ATK_HOLTEK && dev.feature_len >= 8u) {
+            int is_wired = ((e->flags & PROTO_F_WIRED) != 0);
+            size_t flen = dev.feature_len <= sizeof(req) ? dev.feature_len : 65u;
             size_t off = (flen >= 9u) ? 1u : 0u;
             memset(req, 0, flen);
             req[off] = 0x82u; /* HOLTEK _o.GetConfigData */
-            ok = hid_query_tx_ctx(&dev, 1, req, flen, 5, 180u, 10, wrap_plain_parse, (void *)octans_proto_parse_atk_holtek, out);
+            if (dev.can_read) {
+                ok = hid_query_tx_ctx(&dev, 1, req, flen, 6, 180u, 10, parse_atk_holtek_ctx, &is_wired, out);
+            } else {
+                (void)octans_hid_set_feature(&dev, req, flen);
+            }
+            if (!ok) {
+                Sleep(20);
+                size_t rlen = flen <= sizeof(resp) ? flen : sizeof(resp);
+                int gn = octans_hid_get_feature(&dev, 0x00u, resp, rlen);
+                if (gn >= 10 && octans_proto_parse_atk_holtek_ex(resp, (size_t)gn, is_wired, out)) {
+                    ok = 1;
+                }
+            }
         }
     } else if (e->family == FAM_ASUS && e->variant == VAR_ROG_AVNERA_HS && dev.feature_len >= 64u) {
         size_t flen = dev.feature_len <= sizeof(req) ? dev.feature_len : 64u;
@@ -9703,11 +9748,13 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_LANGTU_20 && dev.output_len >= 33u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 33u;
             req[0] = 0x00u; req[1] = 0x20u; req[2] = 0x01u; req[32] = 0x21u;
-            if (info->vid == 0x05ACu && info->pid == 0x024Fu && info->interface_num == 3 &&
-                info->usage_page == 0xFF60u && info->usage == 0x0061u && !info->is_bluetooth &&
-                dev.input_len == 33u && dev.output_len == 33u && !dev.feature_len &&
-                (_wcsicmp(info->product, L"VK 75 Wireless Receiver") == 0 ||
-                 _wcsicmp(info->product, L"2.4G Dongle") == 0)) {
+            if ((strcmp(e->brand, "GANSS") == 0 && strstr(e->name, "XS75T") != NULL &&
+                 dev.input_len == 33u && dev.output_len == 33u && !dev.feature_len) ||
+                (info->vid == 0x05ACu && info->pid == 0x024Fu && info->interface_num == 3 &&
+                 info->usage_page == 0xFF60u && info->usage == 0x0061u && !info->is_bluetooth &&
+                 dev.input_len == 33u && dev.output_len == 33u && !dev.feature_len &&
+                 (_wcsicmp(info->product, L"VK 75 Wireless Receiver") == 0 ||
+                  _wcsicmp(info->product, L"2.4G Dongle") == 0))) {
                 /* VK75 Beta 1.0.1.0 runs a 0x02 device-open handshake (0x45e050) before querying 0x20. */
                 uint8_t hs[33] = {0};
                 hs[0] = 0x00u; hs[1] = 0x02u; hs[32] = 0x02u;

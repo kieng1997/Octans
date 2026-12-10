@@ -46,6 +46,7 @@ $coreSources = @(
 $engineSources = @(
     "engine\frame.c",
     "engine\sony_h9.c",
+    "engine\misiom.c",
     "engine\hidpp.c",
     "engine\airpods.c",
     "engine\family_request.c",

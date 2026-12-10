@@ -164,7 +164,7 @@ static size_t extract_core_model_tokens(const wchar_t *name,
     static const char *const kTrailNoise[] = {
         "mouse", "keyboard", "headset", "wireless", "wired", "gaming", "lightspeed",
         "receiver", "dongle", "bluetooth", "ble", "bt", "le", "24g", "usb", "device",
-        "ergonomic", "optical", "illuminated", "rechargeable", "8k", "4k", "2k", "1k"
+        "multi", "ergonomic", "optical", "illuminated", "rechargeable", "8k", "4k", "2k", "1k"
     };
     while (end > start) {
         int matched = 0;
@@ -423,14 +423,17 @@ static int find_matching_slot(const octans_merge_state_t *m,
         if (!s_core[0]) continue;
 
         int s_bt = is_bt_id(s->view.id);
+        int s_has_vendor = (s->has_vendor_identity || (s->view.vid != 0 && !is_bt_id(s->last_stable_id)));
+        int r_is_vendor = (r->vid != 0 && !r_bt);
         int s_exact_hidpp = is_exact_hidpp_unit_id(s->view.id);
 
-        /* Rule 1: Cross-protocol dedup between Windows BT (bt:...) and vendor HID (e.g. Logitech HID++). */
-        if (r_bt != s_bt) {
+        /* Rule 1: Cross-protocol dedup between Windows BT (bt:...) and vendor HID (e.g. Logitech HID++),
+         * including slots initially created from bt:... and upgraded in-place by vendor HID. */
+        if ((r_bt != s_bt) || (r_bt && s_has_vendor) || (r_is_vendor && s_bt)) {
             if (bt_cross_tokens_match(r_tok, r_tn, r_core, s_tok, s_tn, s_core)) {
                 return (int)i;
             }
-            continue;
+            if (r_bt != s_bt) continue;
         }
 
         /* Rule 2: Same vendor + same model across different buses (2.4G vs BT vs Wired vs NearLink),
@@ -591,6 +594,9 @@ static void apply_readings(octans_merge_state_t *m,
             if (r->stable_id[0]) {
                 strncpy(s->last_stable_id, r->stable_id, sizeof(s->last_stable_id) - 1);
                 s->last_stable_id[sizeof(s->last_stable_id) - 1] = '\0';
+            }
+            if (r->vid != 0 && !is_bt_id(r->stable_id)) {
+                s->has_vendor_identity = 1;
             }
 
             if (r->vid != 0) {

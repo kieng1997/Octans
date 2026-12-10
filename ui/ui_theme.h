@@ -56,6 +56,9 @@ bool DetectSystemDarkMode();
 /* Retrieve Apple-inspired light or dark palette. */
 ThemePalette GetThemePalette(bool is_dark);
 
+/* Smoothly interpolate every color token between two palettes for silky theme transitions. */
+ThemePalette LerpThemePalette(const ThemePalette &a, const ThemePalette &b, float t);
+
 struct LiquidGradientColors {
     D2D1_COLOR_F top;
     D2D1_COLOR_F mid;

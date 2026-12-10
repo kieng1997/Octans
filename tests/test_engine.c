@@ -11,6 +11,7 @@
 #include "../engine/family_request.h"
 #include "../engine/frame.h"
 #include "../engine/sony_h9.h"
+#include "../engine/misiom.h"
 #include "../engine/hidpp.h"
 #include "../engine/airpods.h"
 #include "../engine/merge.h"
@@ -9668,6 +9669,245 @@ static void test_dav3_langtu_and_cloud_flight(void) {
     }
 }
 
+static void test_misiom_m720_and_atk_a9pro(void) {
+    octans_proto_reading_t r;
+
+    /* 1. Misiom O HUB xmosctl protocol (Aries Pro / Alpha Pro / Scorpio) */
+    uint8_t req[128];
+    octans_misiom_build_request(0x87u, 1, req);
+    ASSERT_EQ_INT(23, req[0]);
+    ASSERT_EQ_INT(67, req[4]);
+    ASSERT_EQ_INT(23, req[8]);
+    ASSERT_EQ_INT(0x87, req[12]);
+    ASSERT_EQ_INT(1, req[24]);
+
+    const uint8_t misiom_ok[2] = {0x87u, 85u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_misiom_parse_battery(misiom_ok, sizeof(misiom_ok), &r));
+    ASSERT_EQ_INT(85, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    const uint8_t misiom_off[2] = {0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_misiom_parse_battery(misiom_off, sizeof(misiom_off), &r));
+    ASSERT_EQ_INT(1, r.offline);
+    ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, r.power_state);
+
+    const uint8_t misiom_wait[2] = {0x87u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_misiom_parse_battery(misiom_wait, sizeof(misiom_wait), &r));
+
+    const uint8_t misiom_over[2] = {0x87u, 101u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_misiom_parse_battery(misiom_over, sizeof(misiom_over), &r));
+
+    int mi = -1;
+    const octans_misiom_device_t *md = octans_misiom_match_device_path(
+        L"\\\\?\\usb#vid_39a5&pid_3d21&mi_01#7&1234#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\xmosctl",
+        1, &mi);
+    ASSERT_TRUE(md != NULL);
+    ASSERT_EQ_INT(1, mi);
+    ASSERT_EQ_INT(0, strcmp(md->name, "Misiom Aries Pro"));
+
+    md = octans_misiom_match_device_path(
+        L"\\\\?\\usb#vid_39a5&pid_3ff1&mi_00#7&1234#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\xmosctl",
+        1, &mi);
+    ASSERT_TRUE(md != NULL);
+    ASSERT_EQ_INT(0, mi);
+    ASSERT_EQ_INT(0, strcmp(md->name, "Misiom Alpha Pro"));
+
+    md = octans_misiom_match_device_path(
+        L"\\\\?\\usb#vid_3a95&pid_3ee3&mi_00#7&1234#{508882e4-9206-4a91-8728-cf6f268f271d}",
+        0, &mi);
+    ASSERT_TRUE(md != NULL);
+    ASSERT_EQ_INT(0, strcmp(md->name, "Misiom Scorpio Base"));
+
+    /* Wired Aries Pro (39A5:3D23) has no battery and must not match */
+    ASSERT_TRUE(octans_misiom_match_device_path(
+        L"\\\\?\\usb#vid_39a5&pid_3d23&mi_00#7&1234#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\xmosctl",
+        1, &mi) == NULL);
+    /* Missing \xmosctl suffix rejected on AUDIO_INTERFACE pass */
+    ASSERT_TRUE(octans_misiom_match_device_path(
+        L"\\\\?\\usb#vid_39a5&pid_3d21&mi_01#7&1234#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\wave",
+        1, &mi) == NULL);
+
+    /* 2. Logitech M720 Triathlon duplicate BT fix across rotated bt: IDs & kind inference */
+    ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)octans_bt_infer_kind(L"M720 Triathlon", 0u, 0, 0));
+
+    octans_proto_reading_t m720_bt1;
+    octans_reading_init(&m720_bt1);
+    m720_bt1.valid = 1;
+    m720_bt1.kind = OCTANS_DEV_MOUSE;
+    m720_bt1.conn = OCTANS_CONN_BLUETOOTH;
+    m720_bt1.power_state = OCTANS_PWR_DISCHARGING;
+    m720_bt1.battery_percent = 100;
+    wcscpy(m720_bt1.brand, L"Bluetooth");
+    wcscpy(m720_bt1.name, L"M720 Triathlon");
+    strcpy(m720_bt1.stable_id, "bt:112233445566");
+
+    octans_proto_reading_t m720_hidpp;
+    octans_reading_init(&m720_hidpp);
+    m720_hidpp.valid = 1;
+    m720_hidpp.vid = 0x046Du;
+    m720_hidpp.pid = 0xB015u;
+    m720_hidpp.kind = OCTANS_DEV_MOUSE;
+    m720_hidpp.conn = OCTANS_CONN_BLUETOOTH;
+    m720_hidpp.power_state = OCTANS_PWR_DISCHARGING;
+    m720_hidpp.battery_percent = 50;
+    wcscpy(m720_hidpp.brand, L"Logitech");
+    wcscpy(m720_hidpp.name, L"M720 Triathlon Multi-Device Mouse");
+    strcpy(m720_hidpp.stable_id, "hidpp:deadbeef");
+
+    octans_merge_state_t ms;
+    octans_device_view_t views[8];
+    octans_merge_init(&ms);
+    /* Tick 1: Windows BT arrives alone -> slot keeps view.id = bt:112233445566 */
+    octans_merge_apply(&ms, &m720_bt1, 1, 1000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+    /* Tick 2: HID++ arrives -> upgrades slot in-place (view.vid=046D, view.id stays bt:112233445566) */
+    octans_merge_apply(&ms, &m720_hidpp, 1, 2000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+    /* Tick 3: HID++ missed for one tick (BT-only poll overwrites last_stable_id) -> vendor identity persists */
+    octans_merge_apply(&ms, &m720_bt1, 1, 2500ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+    /* Tick 4: Rotated/alternate Windows BT ID (bt:aabbccddeeff) + HID++ -> STILL 1 card */
+    octans_proto_reading_t m720_bt2 = m720_bt1;
+    strcpy(m720_bt2.stable_id, "bt:aabbccddeeff");
+    octans_proto_reading_t tick3[2] = { m720_hidpp, m720_bt2 };
+    octans_merge_apply(&ms, tick3, 2, 3000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+    /* Tick 5: BT-only rotated poll (bt:111122223333) without HID++ -> STILL 1 card */
+    octans_proto_reading_t m720_bt3 = m720_bt1;
+    strcpy(m720_bt3.stable_id, "bt:111122223333");
+    octans_merge_apply(&ms, &m720_bt3, 1, 3500ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE, (int)views[0].kind);
+    ASSERT_EQ_INT(0x046Du, (int)views[0].vid);
+
+    /* Reverse arrival order also merges to 1 */
+    octans_merge_init(&ms);
+    octans_proto_reading_t rev[2] = { m720_bt2, m720_hidpp };
+    octans_merge_apply(&ms, rev, 2, 4000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+
+    /* Misiom instance-aware stable_id: same physical device (\xmosctl vs fallback GUID) matches; different ports differ */
+    char sid1[64], sid2[64], sid3[64];
+    octans_misiom_format_stable_id(0x39A5u, 0x3D21u,
+        L"\\\\?\\usb#vid_39a5&pid_3d21&mi_01#7&1234&#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\xmosctl",
+        sid1, sizeof(sid1));
+    octans_misiom_format_stable_id(0x39A5u, 0x3D21u,
+        L"\\\\?\\usb#vid_39a5&pid_3d21&mi_00#7&1234&#{508882e4-9206-4a91-8728-cf6f268f271d}",
+        sid2, sizeof(sid2));
+    octans_misiom_format_stable_id(0x39A5u, 0x3D21u,
+        L"\\\\?\\usb#vid_39a5&pid_3d21&mi_01#7&5678&#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\xmosctl",
+        sid3, sizeof(sid3));
+    ASSERT_EQ_INT(0, strcmp(sid1, sid2));
+    ASSERT_TRUE(strcmp(sid1, sid3) != 0);
+
+    /* 3. ATK A9 Pro / A9 Pro Max wired table entries & parser fixes */
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x373Bu; info.pid = 0x112Du; info.usage_page = 0xFF10u; info.usage = 0x0001u;
+    const proto_entry_t *matched = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { matched = &g_protocols[i]; break; }
+    }
+    ASSERT_TRUE(matched != NULL);
+    ASSERT_EQ_INT((int)VAR_ATK_HOLTEK, (int)matched->variant);
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)matched->conn);
+    ASSERT_EQ_INT(0, strcmp(matched->name, "ATK A9 Pro (Wired)"));
+
+    info.pid = 0x1147u; info.usage_page = 0xFFA0u; info.usage = 0x0002u;
+    matched = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { matched = &g_protocols[i]; break; }
+    }
+    ASSERT_TRUE(matched != NULL);
+    ASSERT_EQ_INT((int)VAR_ATK_MOUSEINFO, (int)matched->variant);
+    ASSERT_EQ_INT((int)OCTANS_CONN_WIRED, (int)matched->conn);
+    ASSERT_EQ_INT(0, strcmp(matched->name, "ATK A9 Pro Max (Wired)"));
+
+    /* 0x2151 is A9 Pro DFU bootloader PID in ATK HUB, must NOT be forced as wired A9 Pro Max */
+    info.pid = 0x2151u;
+    matched = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { matched = &g_protocols[i]; break; }
+    }
+    ASSERT_TRUE(matched == NULL || strcmp(matched->name, "ATK A9 Pro Max (Wired)") != 0);
+
+    /* Wired HOLTEK linkStatus (d[9] == 0) must still parse battery instead of sleeping */
+    uint8_t ht_wired[16] = {0x00u, 0x82u, 0, 0, 0, 0, 0, 0, 0, (uint8_t)(0x80u | 74u), 0u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_atk_holtek_ex(ht_wired, sizeof(ht_wired), 1, &r));
+    ASSERT_EQ_INT(74, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(0, r.asleep);
+
+    /* Wireless HOLTEK linkStatus (d[9] == 0) remains sleeping */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_atk_holtek_ex(ht_wired, sizeof(ht_wired), 0, &r));
+    ASSERT_EQ_INT(1, r.asleep);
+
+    /* HECHI MouseInfo sleeping (r[17]==0 && r[19]==0) marks asleep wirelessly, not when wired */
+    uint8_t hechi_sleep[24] = {0};
+    hechi_sleep[0] = 0x0Bu; hechi_sleep[1] = 0x13u; hechi_sleep[3] = 0x00u; hechi_sleep[17] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_atk_mouseinfo_ex(hechi_sleep, sizeof(hechi_sleep), 0, &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_atk_mouseinfo_ex(hechi_sleep, sizeof(hechi_sleep), 1, &r));
+    ASSERT_EQ_INT(0, r.asleep);
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(0, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* 4. Hello Ganss XS75T / XS98T (helloganss Driver-1.0.0.2: 05AC:024F MI_03 33B -> VAR_INDEP_LANGTU_20) */
+    octans_hid_info_t xs;
+    memset(&xs, 0, sizeof(xs));
+    xs.vid = 0x05ACu; xs.pid = 0x024Fu;
+    xs.usage_page = 0xFF60u; xs.usage = 0x0061u;
+    xs.interface_num = 3; xs.input_len = 33u; xs.output_len = 33u; xs.feature_len = 0u;
+    wcscpy(xs.product, L"XS98T");
+    matched = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &xs)) { matched = &g_protocols[i]; break; }
+    }
+    ASSERT_TRUE(matched != NULL);
+    ASSERT_EQ_INT((int)VAR_INDEP_LANGTU_20, (int)matched->variant);
+    ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)matched->conn);
+    ASSERT_EQ_INT(0, strcmp(matched->name, "GANSS XS75T / XS98T"));
+
+    wcscpy(xs.product, L"XS75T");
+    matched = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &xs)) { matched = &g_protocols[i]; break; }
+    }
+    ASSERT_TRUE(matched != NULL);
+    ASSERT_EQ_INT((int)VAR_INDEP_LANGTU_20, (int)matched->variant);
+    ASSERT_EQ_INT(0, strcmp(matched->name, "GANSS XS75T / XS98T"));
+
+    xs.interface_num = 0; xs.feature_len = 65u; xs.input_len = 65u; xs.output_len = 65u;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &xs)) {
+            ASSERT_TRUE(g_protocols[i].variant != VAR_INDEP_LANGTU_20);
+        }
+    }
+
+    uint8_t xs_rep[33] = {0x00u, 0x20u, 0x01u, 0x00u, 78u};
+    octans_reading_init(&r);
+    wcscpy(r.brand, L"GANSS");
+    wcscpy(r.name, L"GANSS XS75T / XS98T");
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(xs_rep, sizeof(xs_rep), VAR_INDEP_LANGTU_20, &r));
+    ASSERT_EQ_INT(78, r.battery_percent);
+    xs_rep[4] = 105u;
+    octans_reading_init(&r);
+    wcscpy(r.brand, L"GANSS");
+    wcscpy(r.name, L"xs98t");
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(xs_rep, sizeof(xs_rep), VAR_INDEP_LANGTU_20, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+}
+
 int main(void) {
     test_dav3_langtu_and_cloud_flight();
     test_delux_m900_and_cmk75();
@@ -9757,6 +9997,7 @@ int main(void) {
     test_keychron_k3pro_beacon();
     test_v212_issues_batch();
     test_hi75_wired_no_flicker_and_k98_nibble();
+    test_misiom_m720_and_atk_a9pro();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

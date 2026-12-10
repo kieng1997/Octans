@@ -13,6 +13,7 @@
 #include "family_request.h"
 #include "hidpp.h"
 #include "sony_h9.h"
+#include "misiom.h"
 #include "airpods.h"
 #include "merge.h"
 #include "prototable.h"
@@ -580,6 +581,20 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     }
     if (h9_present && !h9_claimed && rcount < 64 && octans_h9_poll(&readings[rcount]))
         ++rcount;
+
+    /* Misiom XMOS/JXi wireless headsets (Aries Pro / Aries Ultra / Alpha Pro / Scorpio) */
+    if (rcount < 64) {
+        size_t m_start = rcount;
+        rcount += octans_misiom_poll_all(readings + rcount, 64u - rcount);
+        for (size_t m = m_start; m < rcount; ++m) {
+            for (size_t i = 0; i < eng->iface_count; ++i) {
+                if (eng->ifaces[i].vid == readings[m].vid &&
+                    eng->ifaces[i].pid == readings[m].pid) {
+                    group_hit[i] = 1;
+                }
+            }
+        }
+    }
 
     /* Family 2: Logitech HID++ */
     rcount += octans_hidpp_poll_all(eng->ifaces, eng->iface_count, readings + rcount, 64u - rcount);
