@@ -9908,6 +9908,89 @@ static void test_misiom_m720_and_atk_a9pro(void) {
     ASSERT_EQ_INT(100, r.battery_percent);
 }
 
+static void test_monka_mk6075pro_24g(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x3554u;
+    info.pid = 0xFA09u;
+    info.usage_page = 0xFF02u;
+    info.usage = 0x0002u;
+    info.interface_num = 1;
+    info.input_len = 20u;
+    info.output_len = 20u;
+    info.feature_len = 0u;
+    wcsncpy(info.manufacturer, L"Compx", 63);
+    wcsncpy(info.product, L"2.4G Wireless Receiver", 63);
+
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
+    /* Ensure 20B 3554:FA09 keyboard never matches 17B Compx mouse wildcard */
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_COMPX_A_OUTPUT) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+
+    /* Negative B87 exclusion check: MK6075PRO FF04:0002 Feature 0x06 must NOT be excluded as B87 */
+    uint8_t mk_feat[8] = {0x06, 0x00, 0x02, 0x64, 0x64, 0x64, 0xB5, 0x96};
+    ASSERT_EQ_INT(0, octans_proto_is_b87_feature(mk_feat, sizeof(mk_feat)));
+
+    /* Wired PID (258A:010C from KB.ini) matches VAR_KB_MCHOSE_BY */
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant(0x258Au, 0x010Cu, 0xFF00u, 0x0001u, 1));
+
+    /* Builder frame & checksum verification */
+    uint8_t req[20];
+    octans_proto_build_mchose_by_wireless(req);
+    ASSERT_EQ_INT(0x13u, req[0]);
+    ASSERT_EQ_INT(0x4Au, req[1]);
+    ASSERT_EQ_INT(0x01u, req[2]);
+    ASSERT_EQ_INT(0x5Eu, req[19]);
+
+    /* Live captured MK6075PRO frames: discharging (100% & 99%), charging, full, offline/unrelated rejection */
+    octans_proto_reading_t r;
+    uint8_t dis[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x01,
+                       0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC5};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(dis, sizeof(dis), 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t dis99[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x63, 0x01,
+                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC4};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(dis99, sizeof(dis99), 0, &r));
+    ASSERT_EQ_INT(99, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t chg[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x10,
+                       0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xD4};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(chg, sizeof(chg), 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    uint8_t full[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x11,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xD5};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(full, sizeof(full), 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    uint8_t offline_07[20] = {0x13, 0x07, 0x01, 0x00, 0x01, 0x00, 0x00,
+                              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x1C};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(offline_07, sizeof(offline_07), 0, &r));
+
+    uint8_t evt_0a[20] = {0x13, 0x0A, 0x01, 0x00, 0x04, 0x05, 0x64, 0x10,
+                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9B};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(evt_0a, sizeof(evt_0a), 0, &r));
+
+    dis[19] ^= 0xFFu;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(dis, sizeof(dis), 0, &r));
+}
+
 int main(void) {
     test_dav3_langtu_and_cloud_flight();
     test_delux_m900_and_cmk75();
@@ -9998,6 +10081,7 @@ int main(void) {
     test_v212_issues_batch();
     test_hi75_wired_no_flicker_and_k98_nibble();
     test_misiom_m720_and_atk_a9pro();
+    test_monka_mk6075pro_24g();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);
