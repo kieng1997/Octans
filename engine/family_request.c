@@ -5710,18 +5710,36 @@ int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
            is_bytech_wired_no_power_010c(info);
 }
 
-int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info) {
+static int has_exact_proto_match(const octans_hid_info_t *cand) {
+    if (!cand) return 0;
+    for (size_t q = 0; q < g_protocols_count; ++q) {
+        if (octans_dec16(g_protocols[q].pid, 2u) == 0xFFFFu) continue;
+        if (octans_proto_matches_iface(&g_protocols[q], cand)) return 1;
+    }
+    return 0;
+}
+
+int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
+                                               const octans_hid_info_t *ifaces,
+                                               size_t iface_count) {
     if (!info || info->is_bluetooth || info->vid != 0x258Au ||
         info->feature_len < 519u || info->feature_len > 520u) {
         return 0;
     }
     /* Shared 258A:010C PID hosts blank-descriptor LEOBOG/AULA ShowPower=0 boards: mute on failure. */
     if (info->pid == 0x010Cu) return 1;
-    /* Never permanently mute keyboards matched by a supported exact wired PID (e.g. MCHOSE 01B9/01BB,
-     * RK M87 01A2, VGN 024E/027E/026A) if pass 0 or fallback pass 1 transiently times out. */
-    for (size_t q = 0; q < g_protocols_count; ++q) {
-        if (octans_dec16(g_protocols[q].pid, 2u) == 0xFFFFu) continue;
-        if (octans_proto_matches_iface(&g_protocols[q], info)) return 0;
+    /* Exempt the whole USB device group whenever any sibling collection matches a supported
+     * exact wired PID (e.g. MCHOSE 01B9/01BB, RK M87 01A2, VGN 024E/027E/026A) so a failed
+     * sibling wildcard pass 1 probe cannot permanently mute the supported keyboard. */
+    if (has_exact_proto_match(info)) return 0;
+    if (ifaces && iface_count > 0u && info->group_key[0]) {
+        for (size_t k = 0; k < iface_count; ++k) {
+            if (!ifaces[k].is_bluetooth &&
+                strcmp(ifaces[k].group_key, info->group_key) == 0 &&
+                has_exact_proto_match(&ifaces[k])) {
+                return 0;
+            }
+        }
     }
     return 1;
 }

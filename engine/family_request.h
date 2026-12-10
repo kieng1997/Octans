@@ -437,7 +437,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
 /** Exact USB IDs whose vendor protocol is incompatible with generic probes. */
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info);
-int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info);
+int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
+                                               const octans_hid_info_t *ifaces,
+                                               size_t iface_count);
 int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info);
 void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
                                         size_t count, uint8_t *excluded);

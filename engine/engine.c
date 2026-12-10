@@ -633,7 +633,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     }
                 } else if (!ok && (g_protocols[p].flags & PROTO_F_WIRED) &&
                            g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
-                           octans_proto_should_mute_failed_wired_258a(info)) {
+                           octans_proto_should_mute_failed_wired_258a(info, eng->ifaces, eng->iface_count)) {
                     dead_group_add(eng->dead_wired_258a_groups, info->group_key);
                     for (size_t k = 0; k < eng->iface_count; ++k) {
                         if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {

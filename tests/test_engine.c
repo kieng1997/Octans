@@ -9368,18 +9368,38 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     memset(&info, 0, sizeof(info));
     info.vid = 0x258Au; info.usage_page = 0xFF00u; info.usage = 0x0001u; info.feature_len = 520u;
     info.pid = 0x010Cu;
-    ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&info));
+    ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
     info.pid = 0x9999u;
-    ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&info));
+    ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
     info.pid = 0x01B9u;
-    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info));
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
     info.pid = 0x01BBu;
-    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info));
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
     info.usage_page = 0xFF02u; info.usage = 0x0000u;
     info.pid = 0x01A2u;
-    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info));
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
     info.pid = 0x024Eu;
-    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info));
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
+
+    /* Two-collection sibling test: failing wildcard pass 1 on sibling FF02 must not mute 01B9 group */
+    octans_hid_info_t grp[2];
+    memset(grp, 0, sizeof(grp));
+    grp[0].vid = 0x258Au; grp[0].pid = 0x01B9u;
+    grp[0].usage_page = 0xFF00u; grp[0].usage = 0x0001u; grp[0].feature_len = 520u;
+    strcpy(grp[0].group_key, "258a:01b9@port1");
+    grp[1] = grp[0];
+    grp[1].usage_page = 0xFF02u; grp[1].usage = 0x0000u;
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&grp[1], grp, 2u));
+
+    grp[0].pid = 0x010Cu; grp[1].pid = 0x010Cu;
+    strcpy(grp[0].group_key, "258a:010c@port1");
+    strcpy(grp[1].group_key, "258a:010c@port1");
+    ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&grp[1], grp, 2u));
+
+    grp[0].pid = 0x9999u; grp[1].pid = 0x9999u;
+    strcpy(grp[0].group_key, "258a:9999@port1");
+    strcpy(grp[1].group_key, "258a:9999@port1");
+    ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&grp[1], grp, 2u));
 
     /* 2. #132 KZZI V2.6 low-nibble length mask in octans_proto_parse_mchose_by */
     uint8_t k98_ok[20] = {0x13u, 0x4Au, 0x01u, 0x00u, 0x12u, 0x58u, 0x00u,

@@ -155,21 +155,22 @@ if (Test-Path $SrcFont) {
     Copy-Item -Force $SrcFont (Join-Path $OutFontDir "AnthropicSerifWebText.ttf")
 }
 
+if (-not (Test-Path $ObjdumpExe)) {
+    throw "llvm-objdump.exe not found at $ObjdumpExe; cannot verify DLL imports!"
+}
+Write-Host "[Octans UI] DLL Imports:" -ForegroundColor Cyan
+$imports = & $ObjdumpExe -p $DemoExe | Select-String "DLL Name:"
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to inspect PE imports for $DemoExe!"
+}
+$imports | ForEach-Object { Write-Host ("  " + $_.Line.Trim()) }
+if ($imports -match "ws2_32|winhttp|wininet|d3d11|dxgi|dcomp|oleacc|libstdc\+\+|libgcc|tdh\.dll") {
+    throw "Forbidden network, ETW, COM, or C++ runtime DLL imported by $DemoExe!"
+}
+
 Write-Host ""
 Write-Host "[Octans UI] Build succeeded!" -ForegroundColor Green
 Get-Item $LibOut, $DemoExe | Format-Table Name, @{Label="KB"; Expression={[math]::Round($_.Length / 1024, 1)}} -AutoSize
-
-if (Test-Path $ObjdumpExe) {
-    Write-Host "[Octans UI] DLL Imports:" -ForegroundColor Cyan
-    $imports = & $ObjdumpExe -p $DemoExe | Select-String "DLL Name:"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to inspect PE imports for $DemoExe!"
-    }
-    $imports | ForEach-Object { Write-Host ("  " + $_.Line.Trim()) }
-    if ($imports -match "ws2_32|winhttp|wininet|d3d11|dxgi|dcomp|oleacc|libstdc\+\+|libgcc|tdh\.dll") {
-        throw "Forbidden network, ETW, COM, or C++ runtime DLL imported by $DemoExe!"
-    }
-}
 
 if (Test-Path $NmExe) {
     Write-Host "[Octans UI] Exported C ABI Symbols:" -ForegroundColor Cyan
