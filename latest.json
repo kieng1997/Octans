@@ -1,9 +1,9 @@
 {
-  "version": "2.1.2",
-  "notes": "Octans v2.1.2 更新：新增雷柏 VT3 V2（2.4G/有线被动监听）、新盟 M87 Pro V2（2.4G）与盖世小鸡 G7 Pro（3537:6701 理论适配）；修复 ATK A87 Ultra 等 Wireless8K 键盘后台轮询打断休眠及缓存时间戳问题；补齐瓦尔基里 VK75 官驱握手、优化索尼 INZONE H9 初代串口波特率回退，并减少珂芝 K98 接收器在重扫与手动刷新时的重复写入。",
-  "sha256": "5838D51F44F561DA85C39EC50209D0ED4720D07C291AEEECF4CD53EEE263C22B",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.2/Octans-Setup-v2.1.2.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.2/Octans-Setup-v2.1.2.exe",
+  "version": "2.1.3",
+  "notes": "Octans v2.1.3 更新：新增多显示器任务栏电量胶囊与独立纯任务栏模式（PR #136）；优化雷蛇炼狱蝰蛇 V3 Pro、狼途 L99 与 HyperX 天箭 Cloud Flight 电量/充电及双模单卡合并支持（PR #137）；修复 LEOBOG HI75 / 狼蛛 F99 等 258A:010C 有线键盘偶发闪灯，并改进珂芝 K98 2.4G 解析与手动刷新重连。",
+  "sha256": "E897A0CC6FD7FC5859036D4C6B5907463CD7CA80CE1BFBDF1FCE9A8804A6FBE0",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.3/Octans-Setup-v2.1.3.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.3/Octans-Setup-v2.1.3.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
