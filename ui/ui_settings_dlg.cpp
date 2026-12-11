@@ -9,6 +9,8 @@ namespace octans_ui {
 
 static constexpr UINT_PTR TIMER_SETTINGS_ANIM = 1;
 
+struct DropdownPopupState;
+
 enum SettingsHit : int {
     SET_HIT_NONE = 0,
     SET_HIT_CLOSE,
@@ -36,6 +38,7 @@ struct SettingsState {
 
     bool ready_for_dismiss = false;
     bool dropdown_open = false;
+    DropdownPopupState *active_dropdown = nullptr;
     int open_dropdown_hit = SET_HIT_NONE;
     bool close_parent_chain = false;
     bool done = false;
@@ -513,15 +516,22 @@ static LRESULT CALLBACK DropdownWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_ACTIVATE:
             if (d && LOWORD(wp) == WA_INACTIVE && d->ready_for_dismiss) {
                 HWND activated = reinterpret_cast<HWND>(lp);
-                bool outside = (activated != d->owner);
-                if (outside && d->owner) {
+                bool over_owner = false;
+                if (d->owner) {
                     POINT cur = {};
                     RECT orc = {};
-                    if (GetCursorPos(&cur) && GetWindowRect(d->owner, &orc) && PtInRect(&orc, cur)) {
-                        outside = false;
-                    }
+                    over_owner = GetCursorPos(&cur) && GetWindowRect(d->owner, &orc) &&
+                                 PtInRect(&orc, cur) != FALSE;
                 }
-                DismissDropdown(*d, outside);
+                /* Clicking the settings window that owns this popup: keep the popup
+                 * alive so the owner's WM_LBUTTONUP can close it. Dismissing it here
+                 * would make the same mouse release immediately re-open it, so the
+                 * trigger row could never be toggled off. */
+                if (activated == d->owner ||
+                    (over_owner && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)) {
+                    return 0;
+                }
+                DismissDropdown(*d, activated != d->owner && !over_owner);
             }
             return 0;
 
@@ -645,6 +655,7 @@ static int ShowSettingsDropdown(
     DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
 
     s.dropdown_open = true;
+    s.active_dropdown = &d;
     RepaintSettings(s);
 
     d.ready_for_dismiss = false;
@@ -685,6 +696,7 @@ static int ShowSettingsDropdown(
     DestroyWindow(hwnd);
 
     s.dropdown_open = false;
+    s.active_dropdown = nullptr;
     s.open_dropdown_hit = SET_HIT_NONE;
 
     if (saw_wm_quit) {
@@ -1378,6 +1390,12 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_LBUTTONDOWN:
             if (s) {
+                if (s->dropdown_open) {
+                    /* Hold the press so the matching release always lands here and
+                     * toggles the open dropdown closed instead of re-opening it. */
+                    SetCapture(hwnd);
+                    return 0;
+                }
                 float scale = static_cast<float>(s->dpi) / 96.0f;
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
@@ -1390,6 +1408,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_LBUTTONUP:
             if (s) {
+                if (s->dropdown_open && s->active_dropdown) {
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    DismissDropdown(*s->active_dropdown, false);
+                    return 0;
+                }
                 float scale = static_cast<float>(s->dpi) / 96.0f;
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;

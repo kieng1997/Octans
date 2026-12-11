@@ -5896,11 +5896,15 @@ int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
         info->feature_len < 519u || info->feature_len > 520u) {
         return 0;
     }
-    /* Shared 258A:010C PID hosts blank-descriptor LEOBOG/AULA ShowPower=0 boards: mute on failure. */
-    if (info->pid == 0x010Cu) return 1;
-    /* Exempt the whole USB device group whenever any sibling collection matches a supported
-     * exact wired PID (e.g. MCHOSE 01B9/01BB, RK M87 01A2, VGN 024E/027E/026A) so a failed
-     * sibling wildcard pass 1 probe cannot permanently mute the supported keyboard. */
+    /* Shared 258A:010C PID: ShowPower=0 boards (LEOBOG/AULA signature) are
+     * rejected in octans_proto_matches_iface() and never reach the 520B query.
+     * A real exact-match unit sharing 010C must stay queryable: this predicate
+     * only decides whether a failed probe joins the exponential-backoff group.
+     * Signature devices join it; exact-match devices return 0 below and are
+     * retried on the next poll instead of being muted forever. */
+    if (info->pid == 0x010Cu && is_bytech_wired_no_power_010c(info)) return 1;
+    /* Exact-match capable interface: never join the backoff group (retried each
+     * poll); only wildcard-only failures back off. */
     if (has_exact_proto_match(info)) return 0;
     if (ifaces && iface_count > 0u && info->group_key[0]) {
         for (size_t k = 0; k < iface_count; ++k) {

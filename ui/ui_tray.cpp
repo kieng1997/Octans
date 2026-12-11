@@ -54,6 +54,11 @@ struct TrayContext {
 static TrayContext g_tray;
 
 static bool DetectTaskbarDarkMode() {
+    /* Manual Light/Dark in Settings must drive tray icons and the taskbar capsule too;
+     * only System mode follows the OS taskbar theme. */
+    const UiState &st = GetState();
+    if (st.theme_mode == THEME_MODE_DARK) return true;
+    if (st.theme_mode == THEME_MODE_LIGHT) return false;
     DWORD value = 0;
     DWORD size = sizeof(value);
     LONG rc = RegGetValueW(

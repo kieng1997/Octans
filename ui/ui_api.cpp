@@ -1304,6 +1304,10 @@ void ActionSetThemeMode(ThemeMode mode) {
             InvalidateRect(g_state.active_menu_hwnd, nullptr, FALSE);
         }
         TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+    } else if (mode_changed) {
+        /* Same effective brightness (e.g. System -> Dark on a dark taskbar):
+         * tray icons/capsule must still pick up the manual override now. */
+        TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
     }
 }
 

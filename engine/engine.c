@@ -57,7 +57,11 @@ struct octans_engine {
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     uint8_t skip_b87_receiver_query[OCTANS_MAX_HID_IFACES];
     char dead_fa09_groups[OCTANS_MAX_DEVICES][64];
+    uint64_t dead_fa09_next_ms[OCTANS_MAX_DEVICES];
+    uint8_t dead_fa09_fails[OCTANS_MAX_DEVICES];
     char dead_wired_258a_groups[OCTANS_MAX_DEVICES][64];
+    uint64_t dead_wired_next_ms[OCTANS_MAX_DEVICES];
+    uint8_t dead_wired_fails[OCTANS_MAX_DEVICES];
     size_t iface_count;
     octans_merge_state_t merge;
     int quit_requested;
@@ -470,37 +474,74 @@ static void poll_user_rules_pass(octans_engine_t *eng,
     }
 }
 
-static int dead_group_contains(char groups[OCTANS_MAX_DEVICES][64], const char *group_key) {
-    if (!groups || !group_key || !group_key[0]) return 0;
+static int dead_group_index(char groups[OCTANS_MAX_DEVICES][64], const char *group_key) {
+    if (!groups || !group_key || !group_key[0]) return -1;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (groups[i][0] && strcmp(groups[i], group_key) == 0) {
-            return 1;
+            return (int)i;
         }
     }
-    return 0;
+    return -1;
 }
 
-static void dead_group_add(char groups[OCTANS_MAX_DEVICES][64], const char *group_key) {
-    if (!groups || !group_key || !group_key[0] || dead_group_contains(groups, group_key)) return;
+/* Exponential backoff for failed probes: 30s, 60s, 120s, 240s, then capped at 5 minutes.
+ * Manual refresh always bypasses (checked by callers), so a user action retries immediately
+ * while background polls can never recreate the #138 LED-flicker write storm. */
+static uint64_t dead_group_backoff_ms(uint8_t fails) {
+    uint32_t step = (fails >= 5u) ? 300000u : (30000u << fails);
+    if (step > 300000u) step = 300000u;
+    return (uint64_t)step;
+}
+
+static void dead_group_add(char groups[OCTANS_MAX_DEVICES][64], uint64_t next_ms[OCTANS_MAX_DEVICES],
+                           uint8_t fails[OCTANS_MAX_DEVICES], const char *group_key, uint64_t now_ms) {
+    if (!groups || !group_key || !group_key[0]) return;
+    int idx = dead_group_index(groups, group_key);
+    if (idx >= 0) {
+        uint8_t f = fails ? fails[idx] : 0u;
+        if (f < 250u) ++f;
+        if (fails) fails[idx] = f;
+        if (next_ms) next_ms[idx] = now_ms + dead_group_backoff_ms(f);
+        return;
+    }
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (!groups[i][0]) {
             strncpy(groups[i], group_key, 63);
             groups[i][63] = '\0';
+            if (fails) fails[i] = 0u;
+            if (next_ms) next_ms[i] = now_ms + dead_group_backoff_ms(0u);
             return;
         }
     }
 }
 
-static void dead_group_remove(char groups[OCTANS_MAX_DEVICES][64], const char *group_key) {
+static int dead_group_muted(char groups[OCTANS_MAX_DEVICES][64], uint64_t next_ms[OCTANS_MAX_DEVICES],
+                            const char *group_key, uint64_t now_ms) {
+    int idx = dead_group_index(groups, group_key);
+    if (idx < 0) return 0;
+    if (!next_ms) return 1;
+    return now_ms < next_ms[idx];
+}
+
+static void dead_group_clear_slot(char groups[OCTANS_MAX_DEVICES][64], uint64_t next_ms[OCTANS_MAX_DEVICES],
+                                  uint8_t fails[OCTANS_MAX_DEVICES], size_t i) {
+    groups[i][0] = '\0';
+    if (next_ms) next_ms[i] = 0;
+    if (fails) fails[i] = 0;
+}
+
+static void dead_group_remove(char groups[OCTANS_MAX_DEVICES][64], uint64_t next_ms[OCTANS_MAX_DEVICES],
+                              uint8_t fails[OCTANS_MAX_DEVICES], const char *group_key) {
     if (!groups || !group_key || !group_key[0]) return;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (groups[i][0] && strcmp(groups[i], group_key) == 0) {
-            groups[i][0] = '\0';
+            dead_group_clear_slot(groups, next_ms, fails, i);
         }
     }
 }
 
-static void dead_group_prune_absent(const octans_engine_t *eng, char groups[OCTANS_MAX_DEVICES][64]) {
+static void dead_group_prune_absent(const octans_engine_t *eng, char groups[OCTANS_MAX_DEVICES][64],
+                                    uint64_t next_ms[OCTANS_MAX_DEVICES], uint8_t fails[OCTANS_MAX_DEVICES]) {
     if (!eng || !groups) return;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (!groups[i][0]) continue;
@@ -511,7 +552,7 @@ static void dead_group_prune_absent(const octans_engine_t *eng, char groups[OCTA
                 break;
             }
         }
-        if (!present) groups[i][0] = '\0';
+        if (!present) dead_group_clear_slot(groups, next_ms, fails, i);
     }
 }
 
@@ -536,8 +577,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (force_rescan || hp_changed) {
         eng->iface_count = octans_hid_enumerate(eng->ifaces, OCTANS_MAX_HID_IFACES);
         octans_broad_cache_clear(&eng->broad_cache);
-        dead_group_prune_absent(eng, eng->dead_fa09_groups);
-        dead_group_prune_absent(eng, eng->dead_wired_258a_groups);
+        dead_group_prune_absent(eng, eng->dead_fa09_groups, eng->dead_fa09_next_ms, eng->dead_fa09_fails);
+        dead_group_prune_absent(eng, eng->dead_wired_258a_groups, eng->dead_wired_next_ms, eng->dead_wired_fails);
         octans_proto_exclude_b87_receivers(eng->ifaces, eng->iface_count, eng->skip_b87_receiver_query);
         octans_proto_hecate_g5_max_wake_sync(eng->ifaces, eng->iface_count);
         if (eng->cfg.debug_log) {
@@ -550,13 +591,16 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
 
     int group_hit[OCTANS_MAX_HID_IFACES];
     memset(group_hit, 0, sizeof(group_hit));
+    const uint64_t poll_now_ms = GetTickCount64();
     for (size_t i = 0; i < eng->iface_count; ++i) {
         /* #39: every Output write on this receiver can turn the keyboard lights on.
-         * #132: once a 3554:FA09 receiver fails initial query, stay silent on background polls until unplugged or manually refreshed.
-         * #138: once a wired 258A keyboard fails SetFeature(0x87), stay silent until unplugged to prevent LED flicker. */
+         * #132/#138: failed 3554:FA09 / wired 258A probes back off exponentially
+         * (30s..5min) instead of staying muted forever; manual refresh always retries now. */
         if (eng->skip_b87_receiver_query[i] ||
-            (!manual && dead_group_contains(eng->dead_fa09_groups, eng->ifaces[i].group_key)) ||
-            dead_group_contains(eng->dead_wired_258a_groups, eng->ifaces[i].group_key) ||
+            (!manual && dead_group_muted(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
+                                          eng->ifaces[i].group_key, poll_now_ms)) ||
+            (!manual && dead_group_muted(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
+                                          eng->ifaces[i].group_key, poll_now_ms)) ||
             (!manual && octans_proto_is_aula_f87v2d_dongle(&eng->ifaces[i]))) {
             group_hit[i] = 1;
         }
@@ -609,11 +653,17 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     }
 
     /* Two-pass scan: exact-PID entries first across all interfaces so a sibling collection
-     * never receives an unrelated wildcard probe before the device's real interface matches. */
+     * never receives an unrelated wildcard probe before the device's real interface matches.
+     * FA09 backoff is deferred until the whole receiver group has been tried:
+     * one failing collection must not cut off a later sibling that can answer. */
+    char fa09_pending_group[64] = {0};
+    int fa09_group_failed = 0;
+    int fa09_group_succeeded = 0;
     for (int pass = 0; pass < 2 && rcount < 64; ++pass) {
       for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         if (info->vid == 0u || group_hit[i]) continue;
+        int fa09_tried_failed = 0;
 
         for (size_t p = 0; p < g_protocols_count && rcount < 64; ++p) {
             int is_wild = (octans_dec16(g_protocols[p].pid, 2u) == 0xFFFFu);
@@ -635,21 +685,26 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                                                  eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
                 if (pass == 0 && octans_proto_is_cx_fa09_receiver(info) &&
                     g_protocols[p].variant == VAR_KB_MCHOSE_BY) {
+                    if (!fa09_pending_group[0]) {
+                        strncpy(fa09_pending_group, info->group_key, sizeof(fa09_pending_group) - 1);
+                        fa09_pending_group[sizeof(fa09_pending_group) - 1] = '\0';
+                    }
                     if (ok) {
-                        dead_group_remove(eng->dead_fa09_groups, info->group_key);
+                        fa09_group_succeeded = 1;
+                        dead_group_remove(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
+                                          eng->dead_fa09_fails, info->group_key);
                     } else {
-                        dead_group_add(eng->dead_fa09_groups, info->group_key);
-                        for (size_t k = 0; k < eng->iface_count; ++k) {
-                            if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
-                                group_hit[k] = 1;
-                            }
-                        }
-                        break;
+                        /* Do not cut off sibling rows/collections of the same receiver
+                         * after one failed variant: defer backoff until the whole
+                         * group has been tried this poll. */
+                        fa09_tried_failed = 1;
+                        fa09_group_failed = 1;
                     }
                 } else if (!ok && (g_protocols[p].flags & PROTO_F_WIRED) &&
                            g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
                            octans_proto_should_mute_failed_wired_258a(info, eng->ifaces, eng->iface_count)) {
-                    dead_group_add(eng->dead_wired_258a_groups, info->group_key);
+                    dead_group_add(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
+                                   eng->dead_wired_fails, info->group_key, GetTickCount64());
                     for (size_t k = 0; k < eng->iface_count; ++k) {
                         if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
                             group_hit[k] = 1;
@@ -695,7 +750,16 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             }
             break;
         }
+        /* End of this interface's rows: remember the failure, but do not mark
+         * siblings hit yet -- a later collection of the same receiver may answer. */
+        (void)fa09_tried_failed;
       }
+    }
+
+    /* Whole FA09 receiver group tried: back off only if nothing answered. */
+    if (fa09_group_failed && !fa09_group_succeeded && fa09_pending_group[0]) {
+        dead_group_add(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
+                       eng->dead_fa09_fails, fa09_pending_group, GetTickCount64());
     }
 
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {

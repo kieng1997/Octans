@@ -9662,11 +9662,18 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
     ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
 
-    /* Exact wired 258A keyboards must never enter dead_wired_258a_groups even if wildcard pass 1 runs */
+    /* Exact wired 258A keyboards must never enter dead_wired_258a_groups even if wildcard pass 1 runs.
+     * 258A:010C shares its PID with ShowPower=0 boards, but those are rejected in
+     * octans_proto_matches_iface(); a blank/exact 010C unit keeps backoff instead of forever-mute. */
     memset(&info, 0, sizeof(info));
     info.vid = 0x258Au; info.usage_page = 0xFF00u; info.usage = 0x0001u; info.feature_len = 520u;
     info.pid = 0x010Cu;
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
+    wcscpy(info.product, L"AULA F99");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
     ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
+    info.product[0] = L'\0';
     info.pid = 0x9999u;
     ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&info, NULL, 0u));
     info.pid = 0x01B9u;
@@ -9692,7 +9699,10 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     grp[0].pid = 0x010Cu; grp[1].pid = 0x010Cu;
     strcpy(grp[0].group_key, "258a:010c@port1");
     strcpy(grp[1].group_key, "258a:010c@port1");
+    ASSERT_EQ_INT(0, octans_proto_should_mute_failed_wired_258a(&grp[1], grp, 2u));
+    wcscpy(grp[1].product, L"AULA F99 Pro");
     ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&grp[1], grp, 2u));
+    grp[1].product[0] = L'\0';
 
     grp[0].pid = 0x9999u; grp[1].pid = 0x9999u;
     strcpy(grp[0].group_key, "258a:9999@port1");
@@ -9716,6 +9726,22 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xD5u};
     octans_reading_init(&r);
     ASSERT_EQ_INT(0, octans_proto_parse_mchose_by(k98_long, sizeof(k98_long), 0, &r));
+
+    /* 3. Regression goldens (v2.1.5 breakage): F99 Pro 2.4G + G75 paths stay matched.
+     * BY rows must survive the probe order ahead of 0xFFFF wildcards. */
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant(0x3554u, 0xFA09u, 0xFF02u, 0x0002u, 1));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant(0x3554u, 0xFA09u, 0xFF04u, 0x0000u, 1));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_GLW, first_matching_variant(0x3837u, 0x2021u, 0x0001u, 0x0000u, 1));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_GLW, first_matching_variant(0x3837u, 0x3033u, 0xFF31u, 0x0074u, 1));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_GLW, first_matching_variant(0x3837u, 0x2020u, 0x0001u, 0x0000u, 1));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_GLW, first_matching_variant(0x3837u, 0x200Eu, 0x0001u, 0x0000u, 1));
+    /* Blank-descriptor wired 258A:010C (G75-class) keeps the BY exact row; F99-signature wired stays rejected. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x258Au; info.pid = 0x010Cu;
+    info.usage_page = 0xFF00u; info.usage = 0x0001u; info.feature_len = 520u;
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+    wcscpy(info.product, L"AULA F99");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
 }
 
 /* ---- PR #137: Razer DeathAdder V3 Pro / LANGTU L99 / HyperX Cloud Flight ---- */
