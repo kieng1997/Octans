@@ -64,7 +64,7 @@ Download the installer **`Octans-Setup-v2.1.6.exe`** and double-click to install
 | **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.6.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
 | **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.6.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
-Installer **2.44 MiB** (2,559,580 bytes) · App **594.5 KiB** · CLI **259.0 KiB**.
+Installer **2.44 MiB** (2,560,493 bytes) · App **595.5 KiB** · CLI **260.0 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
@@ -108,7 +108,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**594.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**259.0 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**595.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**260.0 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout

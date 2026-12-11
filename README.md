@@ -64,7 +64,7 @@
 | **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.6.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 | **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.6.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
 
-安装包 **2.44 MiB**（2,559,580 字节），主程序 **594.5 KiB**，CLI **259.0 KiB**。
+安装包 **2.44 MiB**（2,560,493 字节），主程序 **595.5 KiB**，CLI **260.0 KiB**。
 
 > **使用提示**：
 > 1. 首次安装运行后，若任务栏图标被系统折叠进右下角 `^` 箭头内，直接将其拖出到任务栏即可永久常驻显示。
@@ -108,7 +108,7 @@
 ### 技术实现与极致轻量设计
 
 - **纯原生零依赖**：后端协议引擎采用纯 C11，界面采用 Win32 + Direct2D / DirectWrite 轻量软件渲染（彻底避免常驻加载 D3D11 / GPU 驱动模块，同时对非输入窗口解绑 IME 防止输入法 DLL 注入）；无 Electron / Chromium / WebView2 / .NET / `libstdc++` 运行时依赖。
-- **超小体积**：桌面主程序 `Octans.exe` 仅约 **594.5 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **259.0 KiB**。
+- **超小体积**：桌面主程序 `Octans.exe` 仅约 **595.5 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **260.0 KiB**。
 - **按需释放与零静态网络导入**：面板关闭后自动释放离屏缓冲并触发工作集回收；PE 导入表零网络 DLL 静态依赖，仅在检查或下载更新时按需动态加载 `winhttp.dll` 与 `bcrypt.dll` 并在完成后立即卸载。
 
 ### 目录结构

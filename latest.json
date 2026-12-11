@@ -1,9 +1,9 @@
 {
-  "version": "2.1.5",
-  "notes": "Octans v2.1.5 更新：新增八位堂 Retro 108 键盘（2.4G / 有线）、微软蓝影 4000 鼠标、Fenglingdu A7S（英菲克 BYKC6239 接收器）适配；新增前行者 Smart875 与魔咖 Monka MK6075PRO 电量读取（社区 PR #145）；修复御斧 ROYALAXE R87 查询帧，改用官方驱动的 0x83 取反校验查询；修复索尼 INZONE H9 初代查询顺序与波特率回退逻辑。",
-  "sha256": "53C3E91D36786EF42FEE7F0ACF98BA956592AC44DF4B122E6845B09A5FEDDA19",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.5/Octans-Setup-v2.1.5.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.5/Octans-Setup-v2.1.5.exe",
+  "version": "2.1.6",
+  "notes": "Octans v2.1.6 更新：修复 2.4G 接收器（3554:FA09）首口失败便跳过整组、永久静默导致 F99 Pro / G75 Pro 等键盘读不到电量的问题，改为整组试完才退避、手动刷新可立即重试；修复有线 258A:010C 误静默；新增 EWEADN X23SE 官方 AA 30 电量帧（#147）；设置手动浅色/深色同步任务栏图标与胶囊；面板下拉框开关修复。",
+  "sha256": "6F63E24973697AE75A4F94C47EC07D7ADA6981B9506CDEDC07D9643A7BC6B401",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.6/Octans-Setup-v2.1.6.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
